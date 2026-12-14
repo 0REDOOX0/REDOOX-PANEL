@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import base64
+import fcntl
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -10,16 +12,49 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
 BOT_DATA = os.environ.get("REDOOX_BOT_DATA", "/opt/orxtunnel_bot/bot_data.json")
 XRAY_CFG = os.environ.get("REDOOX_XRAY_CFG", "/usr/local/etc/xray/config.json")
 XRAY_BIN = "/usr/local/bin/xray"
+STATE_DIR = os.environ.get("REDOOX_STATE_DIR", "/opt/redoox-panel")
+SSH_USAGE_FILE = os.path.join(STATE_DIR, "ssh_usage.json")
+SSH_USAGE_LOCK = os.path.join(STATE_DIR, "ssh_usage.lock")
 OLD_MENU = "/usr/local/bin/eclipse-menu"
-DEFAULT_DOMAIN = "ridooox.orex.fun"
-SERVER_IP = "65.20.105.133"
-LOCATION = "Spain, Madrid"
+def _server_ip():
+    v = os.environ.get("REDOOX_SERVER_IP")
+    if v:
+        return v
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except Exception:
+            return "127.0.0.1"
+
+SERVER_IP = _server_ip()
+LOCATION = os.environ.get("REDOOX_LOCATION", "VPS")
+
+def _default_domain():
+    v = os.environ.get("REDOOX_DOMAIN")
+    if v:
+        return v
+    try:
+        with open("/etc/redoox/domain") as f:
+            d = f.read().strip()
+            if d:
+                return d
+    except Exception:
+        pass
+    return SERVER_IP
+
+DEFAULT_DOMAIN = _default_domain()
 WIDTH = 76
 
 RESET = "\033[0m"
@@ -267,13 +302,318 @@ def xray_accounts():
             })
     return sorted(out, key=lambda x: (x["protocol"], x["alias"].lower()))
 
+def fmt_duration(secs):
+    try:
+        secs = int(secs)
+    except Exception:
+        return "-"
+    d, secs = divmod(secs, 86400)
+    h, secs = divmod(secs, 3600)
+    m = secs // 60
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m}m"
+    return f"{m}m"
+
+def _ps_rows():
+    rows = []
+    r = run(["ps", "-eo", "pid,ppid,user,etimes,args"], timeout=15)
+    for line in r.stdout.splitlines()[1:]:
+        parts = line.split(None, 4)
+        if len(parts) < 5:
+            continue
+        try:
+            rows.append({
+                "pid": int(parts[0]),
+                "ppid": int(parts[1]),
+                "user": parts[2],
+                "etimes": int(parts[3]),
+                "args": parts[4],
+            })
+        except Exception:
+            continue
+    return rows
+
+def _proc_user(pid):
+    try:
+        for line in open(f"/proc/{int(pid)}/status"):
+            if line.startswith("Uid:"):
+                uid = int(line.split()[1])
+                return pwd.getpwuid(uid).pw_name
+    except Exception:
+        pass
+    return None
+
+def _ss_sockets():
+    sockets = []
+    r = run(["ss", "-tinpe", "state", "established"], timeout=15)
+    cur = None
+    for line in r.stdout.splitlines():
+        if line.startswith("ESTAB"):
+            parts = line.split()
+            rest = " ".join(parts[5:])
+            pm = re.search(r'users:\(\("([^"]+)",pid=(\d+)', rest)
+            im = re.search(r"ino:(\d+)", rest)
+            local = parts[3] if len(parts) > 3 else ""
+            peer = parts[4] if len(parts) > 4 else ""
+            lm = re.search(r":(\d+)$", local)
+            cur = {
+                "local": local,
+                "peer": peer,
+                "local_port": int(lm.group(1)) if lm else 0,
+                "pname": pm.group(1) if pm else "",
+                "pid": int(pm.group(2)) if pm else 0,
+                "ino": im.group(1) if im else "",
+                "up": 0,
+                "down": 0,
+            }
+            sockets.append(cur)
+        elif cur is not None and line[:1] in (" ", "\t"):
+            sm = re.search(r"bytes_sent:(\d+)", line)
+            rm = re.search(r"bytes_received:(\d+)", line)
+            if sm:
+                cur["down"] = int(sm.group(1))
+            if rm:
+                cur["up"] = int(rm.group(1))
+    return sockets
+
+def ssh_session_details():
+    rows = _ps_rows()
+    by_pid = {r["pid"]: r for r in rows}
+    children = {}
+    for r in rows:
+        children.setdefault(r["ppid"], []).append(r)
+    title_user = {}
+    for r in rows:
+        m = re.match(r"(?:sshd|dropbear): ([A-Za-z_][A-Za-z0-9_-]*)@", r["args"].strip())
+        if m:
+            title_user[r["pid"]] = m.group(1)
+
+    def resolve_user(pid):
+        if pid in title_user:
+            return title_user[pid], pid
+        row = by_pid.get(pid)
+        if row and row["user"] not in ("root", ""):
+            return row["user"], pid
+        for ch in children.get(pid, []):
+            if ch["pid"] in title_user:
+                return title_user[ch["pid"]], ch["pid"]
+            if ch["user"] not in ("root", ""):
+                return ch["user"], ch["pid"]
+        if row and row["ppid"] in title_user:
+            return title_user[row["ppid"]], pid
+        pu = _proc_user(pid)
+        if pu and pu != "root":
+            return pu, pid
+        for ch in children.get(pid, []):
+            pu = _proc_user(ch["pid"])
+            if pu and pu != "root":
+                return pu, ch["pid"]
+        return None, pid
+
+    sessions = []
+    seen = set()
+    for s in _ss_sockets():
+        if s["pname"] not in ("sshd", "dropbear") and s["local_port"] not in (22, 143):
+            continue
+        user, upid = resolve_user(s["pid"]) if s["pid"] else (None, 0)
+        if not user or user == "root":
+            continue
+        key = s["ino"] or f"pid:{s['pid']}:{s['local']}:{s['peer']}"
+        if key in seen:
+            continue
+        seen.add(key)
+        loopback = s["peer"].startswith("127.") or s["peer"].startswith("[::1]")
+        if s["pname"] == "dropbear":
+            transport = "SSL" if loopback else "DROPBEAR"
+        else:
+            transport = "WS/SSL" if loopback else "SSH"
+        etimes = None
+        for cand in (upid, s["pid"]):
+            if cand in by_pid:
+                etimes = by_pid[cand]["etimes"]
+                break
+        sessions.append({
+            "user": user,
+            "pid": s["pid"],
+            "key": key,
+            "transport": transport,
+            "etimes": etimes,
+            "up": s["up"],
+            "down": s["down"],
+        })
+    if not sessions:
+        for pid, user in title_user.items():
+            if user == "root":
+                continue
+            if by_pid.get(pid, {}).get("ppid") in title_user:
+                continue
+            sessions.append({
+                "user": user,
+                "pid": pid,
+                "key": f"pid:{pid}",
+                "transport": "SSH",
+                "etimes": by_pid.get(pid, {}).get("etimes"),
+                "up": 0,
+                "down": 0,
+            })
+    return sorted(sessions, key=lambda x: (x["user"].lower(), x["pid"]))
+
 def active_ssh_sessions():
     out = {}
-    r = run(["ps", "-eo", "args"], timeout=15)
-    for line in r.stdout.splitlines():
-        m = re.match(r"sshd: ([A-Za-z_][A-Za-z0-9_-]*)@", line.strip())
-        if m:
-            out[m.group(1)] = out.get(m.group(1), 0) + 1
+    for s in ssh_session_details():
+        out[s["user"]] = out.get(s["user"], 0) + 1
+    return out
+
+def ssh_active_summary(sessions=None):
+    if sessions is None:
+        sessions = ssh_session_details()
+    per_user = {}
+    for s in sessions:
+        u = per_user.setdefault(s["user"], {
+            "sessions": 0, "up": 0, "down": 0, "total": 0,
+            "transports": set(), "max_etimes": None,
+        })
+        u["sessions"] += 1
+        u["up"] += s["up"]
+        u["down"] += s["down"]
+        u["total"] += s["up"] + s["down"]
+        u["transports"].add(s["transport"])
+        if s["etimes"] is not None:
+            u["max_etimes"] = max(u["max_etimes"] or 0, s["etimes"])
+    return {
+        "users": len(per_user),
+        "sessions": len(sessions),
+        "per_user": per_user,
+        "up": sum(s["up"] for s in sessions),
+        "down": sum(s["down"] for s in sessions),
+        "total": sum(s["up"] + s["down"] for s in sessions),
+    }
+
+def _now_iso():
+    return datetime.now().isoformat(timespec="seconds")
+
+def load_ssh_usage():
+    data = load_json(SSH_USAGE_FILE)
+    if not isinstance(data, dict) or "users" not in data:
+        return {"started": _now_iso(), "updated": _now_iso(), "baselined": False, "users": {}, "sockets": {}}
+    data.setdefault("sockets", {})
+    data.setdefault("baselined", True)
+    return data
+
+def save_ssh_usage(state):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = SSH_USAGE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp, SSH_USAGE_FILE)
+
+def update_ssh_usage(sessions=None):
+    if sessions is None:
+        sessions = ssh_session_details()
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lock_f = open(SSH_USAGE_LOCK, "w")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        state = load_ssh_usage()
+        baseline = not state.get("baselined")
+        if baseline:
+            state["started"] = _now_iso()
+        prev = state.get("sockets", {}) or {}
+        current = {}
+        for s in sessions:
+            key = s["key"]
+            current[key] = {"user": s["user"], "up": s["up"], "down": s["down"]}
+            p = prev.get(key)
+            if baseline:
+                d_up = d_down = 0
+            elif p and p.get("user") == s["user"]:
+                d_up = s["up"] - int(p.get("up", 0)) if s["up"] >= int(p.get("up", 0)) else s["up"]
+                d_down = s["down"] - int(p.get("down", 0)) if s["down"] >= int(p.get("down", 0)) else s["down"]
+            else:
+                d_up, d_down = s["up"], s["down"]
+            u = state["users"].setdefault(s["user"], {"up": 0, "down": 0, "last_seen": _now_iso()})
+            u["up"] = int(u.get("up", 0)) + int(d_up)
+            u["down"] = int(u.get("down", 0)) + int(d_down)
+            u["last_seen"] = _now_iso()
+        state["sockets"] = current
+        state["baselined"] = True
+        state["updated"] = _now_iso()
+        save_ssh_usage(state)
+        return state
+    finally:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_f.close()
+
+def reset_ssh_usage():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lock_f = open(SSH_USAGE_LOCK, "w")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        save_ssh_usage({"started": _now_iso(), "updated": _now_iso(), "baselined": False, "users": {}, "sockets": {}})
+    finally:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_f.close()
+    return update_ssh_usage()
+
+def ssh_usage_totals(state):
+    users = (state or {}).get("users", {}) or {}
+    up = sum(int(v.get("up", 0)) for v in users.values())
+    down = sum(int(v.get("down", 0)) for v in users.values())
+    return {"up": up, "down": down, "total": up + down}
+
+def server_traffic():
+    out = {"iface": "-", "source": "since boot", "today": None, "month": None, "total": None}
+    r = run(["vnstat", "--json"], timeout=15)
+    try:
+        data = json.loads(r.stdout)
+        ifaces = data.get("interfaces", [])
+        if ifaces:
+            iface = ifaces[0]
+            out["iface"] = iface.get("name", "-")
+            out["source"] = "vnstat"
+            tr = iface.get("traffic", {}) or {}
+            total = tr.get("total", {}) or {}
+            if total:
+                out["total"] = {"rx": int(total.get("rx", 0)), "tx": int(total.get("tx", 0))}
+            days = tr.get("day", []) or []
+            if days:
+                last = days[-1]
+                out["today"] = {"rx": int(last.get("rx", 0)), "tx": int(last.get("tx", 0))}
+            months = tr.get("month", []) or []
+            if months:
+                last = months[-1]
+                out["month"] = {"rx": int(last.get("rx", 0)), "tx": int(last.get("tx", 0))}
+            return out
+    except Exception:
+        pass
+    try:
+        route = run(["ip", "route", "show", "default"], timeout=10).stdout
+        m = re.search(r"dev (\S+)", route)
+        want = m.group(1) if m else None
+        best = None
+        for line in open("/proc/net/dev").read().splitlines()[2:]:
+            name, rest = line.split(":", 1)
+            name = name.strip()
+            f = rest.split()
+            rx, tx = int(f[0]), int(f[8])
+            if want and name == want:
+                best = (name, rx, tx)
+                break
+            if name != "lo" and (best is None or rx + tx > best[1] + best[2]):
+                best = (name, rx, tx)
+        if best:
+            out["iface"] = best[0]
+            out["total"] = {"rx": best[1], "tx": best[2]}
+    except Exception:
+        pass
     return out
 
 def xray_stats():
@@ -297,7 +637,13 @@ def option(num, label, color_bg):
 def dashboard():
     ssh = ssh_accounts()
     xray = xray_accounts()
-    sessions = active_ssh_sessions()
+    details = ssh_session_details()
+    summary = ssh_active_summary(details)
+    try:
+        usage_state = update_ssh_usage(details)
+    except Exception:
+        usage_state = load_ssh_usage()
+    usage_totals = ssh_usage_totals(usage_state)
     stats = xray_stats()
     total_traffic = sum(v["up"] + v["down"] for v in stats.values())
     expired = sum(1 for a in ssh if is_expired(a["expire"])) + sum(1 for a in xray if is_expired(a["expire"]))
@@ -316,7 +662,7 @@ def dashboard():
         f"{PINK}{BOLD}PREMIUM VPS PANEL{RESET} {GREY}|{RESET} {PURPLE}{BOLD}VIP EDITION{RESET}"
         f"   {chip('● ACTIVE' if all_ok else '● CHECK SERVICES', bg(22, 163, 74) if all_ok else bg(220, 38, 38))}"
     )
-    lines.append(f"{YELLOW}●{RESET} {WHITE}{LOCATION}{RESET} {GREY}·  Eclipse Tunnel  ·{RESET} {CYAN}{SERVER_IP}{RESET}")
+    lines.append(f"{YELLOW}●{RESET} {WHITE}{LOCATION}{RESET} {GREY}·  REDOOX Tunnel  ·{RESET} {CYAN}{SERVER_IP}{RESET}")
     lines.append("")
     lines.append(section("SERVER", CYAN, bg(34, 211, 238)))
     lines.append(f"{GREY}DOMAIN{RESET}  {WHITE}{domain()}{RESET}")
@@ -341,8 +687,12 @@ def dashboard():
         f"{YELLOW}SS {proto_counts['shadowsocks']}{RESET}"
     )
     lines.append(
-        f"{ORANGE}{BOLD}TOTAL {len(ssh) + len(xray)}{RESET}  {GREEN}ONLINE SSH {sum(sessions.values())}{RESET}  "
-        f"{RED}EXPIRED {expired}{RESET}  {GREY}XRAY TRAFFIC{RESET} {WHITE}{fmt_bytes(total_traffic)}{RESET}"
+        f"{ORANGE}{BOLD}TOTAL {len(ssh) + len(xray)}{RESET}  {GREEN}SSH ONLINE {summary['users']} USERS · {summary['sessions']} SESSIONS{RESET}  "
+        f"{RED}EXPIRED {expired}{RESET}"
+    )
+    lines.append(
+        f"{GREY}SSH TRAFFIC{RESET} {WHITE}{fmt_bytes(usage_totals['total'])}{RESET} {GREY}(now {fmt_bytes(summary['total'])}){RESET}  "
+        f"{GREY}XRAY TRAFFIC{RESET} {WHITE}{fmt_bytes(total_traffic)}{RESET}"
     )
     lines.append("")
     lines.append(section("PROTOCOLS · CREATE", CYAN, bg(34, 211, 238), 6))
@@ -350,10 +700,11 @@ def dashboard():
     lines.append(f"{option('02', 'VLESS', bg(34, 211, 238))} {option('05', 'SHADOWSOCKS', bg(34, 211, 238))}")
     lines.append(f"{option('03', 'VMESS', bg(34, 211, 238))} {option('21', 'TRIAL 1 DAY', bg(250, 204, 21))}")
     lines.append("")
-    lines.append(section("ACCOUNTS", PURPLE, bg(192, 132, 252), 6))
+    lines.append(section("ACCOUNTS", PURPLE, bg(192, 132, 252), 8))
     lines.append(f"{option('06', 'LIST ACCOUNTS', bg(192, 132, 252))} {option('09', 'RENEW / EDIT', bg(192, 132, 252))}")
     lines.append(f"{option('07', 'ACCOUNT INFO / LINK', bg(192, 132, 252))} {option('10', 'DELETE ACCOUNT', bg(192, 132, 252))}")
-    lines.append(f"{option('08', 'ONLINE USERS', bg(192, 132, 252))} {option('11', 'XRAY TRAFFIC', bg(192, 132, 252))}")
+    lines.append(f"{option('08', 'ONLINE USERS', bg(192, 132, 252))} {option('22', 'SSH TRAFFIC', bg(192, 132, 252))}")
+    lines.append(f"{option('11', 'XRAY TRAFFIC', bg(192, 132, 252))} {option('23', 'SERVER TRAFFIC', bg(192, 132, 252))}")
     lines.append("")
     lines.append(section("SERVER TOOLS", ORANGE, bg(251, 146, 60), 6))
     lines.append(f"{option('12', 'STATUS / SERVICES', bg(251, 146, 60))} {option('15', 'LIVE ERROR TEST', bg(251, 146, 60))}")
@@ -451,7 +802,7 @@ def ssh_create(user, password, days):
     return None
 
 def create_ssh(days_default=30):
-    title("01 · CREATE SSH VIP", "New SSH account on the same Eclipse state — existing accounts are not touched.")
+    title("01 · CREATE SSH VIP", "New SSH account on the same REDOOX state — existing accounts are not touched.")
     card("SERVER", CYAN, bg(34, 211, 238))
     print(field("DOMAIN", domain(), CYAN))
     print(field("IP", SERVER_IP))
@@ -553,7 +904,7 @@ def xray_create(proto, alias, days):
 def create_xray(proto, days_default=30):
     label = XRAY_PROTOS[proto][2]
     port, path, _ = XRAY_PROTOS[proto]
-    title(f"CREATE {label}", "New Xray account on the same Eclipse state — existing accounts are not touched.")
+    title(f"CREATE {label}", "New Xray account on the same REDOOX state — existing accounts are not touched.")
     card("SERVER", CYAN, bg(34, 211, 238))
     print(field("DOMAIN", domain(), CYAN))
     print(field("PROTOCOL", f"{label} · WS + TLS · 443"))
@@ -619,13 +970,25 @@ def left_pill(exp):
 def list_accounts():
     ssh = ssh_accounts()
     xray = xray_accounts()
-    title("06 · LIST ACCOUNTS", f"Total {len(ssh) + len(xray)} accounts · SSH {len(ssh)} · Xray {len(xray)}")
+    details = ssh_session_details()
+    summary = ssh_active_summary(details)
+    try:
+        usage_state = update_ssh_usage(details)
+    except Exception:
+        usage_state = load_ssh_usage()
+    usage_users = usage_state.get("users", {}) or {}
+    title("06 · LIST ACCOUNTS", f"Total {len(ssh) + len(xray)} accounts · SSH {len(ssh)} · Xray {len(xray)} · SSH online now {summary['users']} users")
     card("SSH ACCOUNTS", PURPLE, bg(192, 132, 252))
-    table_head([("USERNAME", 20), ("EXPIRE", 16), ("LEFT", 14), ("STATUS", 14)])
+    table_head([("USERNAME", 18), ("EXPIRE", 12), ("USAGE", 13), ("LEFT", 14), ("STATE", 14)])
     for a in ssh:
-        print(f"  {WHITE}{a['user']:<20}{RESET}{GREY}{str(a['expire']):<16}{RESET}{left_pill(a['expire']):<23} {GREY}{a['status']}{RESET}")
+        u = usage_users.get(a["user"], {}) or {}
+        used = int(u.get("up", 0)) + int(u.get("down", 0))
+        live = summary["per_user"].get(a["user"], {}).get("sessions", 0)
+        state = pill(f"ONLINE {live}", bg(74, 222, 128)) if live else f"{GREY}{a['status']}{RESET}"
+        print(f"  {WHITE}{a['user']:<18}{RESET}{GREY}{str(a['expire']):<12}{RESET}{CYAN}{fmt_bytes(used):<13}{RESET}{left_pill(a['expire']):<23} {state}")
     if not ssh:
         print(f"  {GREY}No SSH accounts{RESET}")
+    print(f"  {GREY}SSH usage counted since {str(usage_state.get('started', '-'))[:16]} · online = active users now, not IPs{RESET}")
     print()
     card("XRAY ACCOUNTS", CYAN, bg(34, 211, 238))
     table_head([("ALIAS", 20), ("PROTOCOL", 16), ("EXPIRE", 16), ("LEFT", 14)])
@@ -643,6 +1006,14 @@ def account_info():
     for a in ssh_accounts():
         if a["user"].lower() == name.lower():
             found = True
+            details = ssh_session_details()
+            summary = ssh_active_summary(details)
+            try:
+                usage_state = update_ssh_usage(details)
+            except Exception:
+                usage_state = load_ssh_usage()
+            live = summary["per_user"].get(a["user"], {})
+            u = (usage_state.get("users", {}) or {}).get(a["user"], {}) or {}
             print()
             card("SSH ACCOUNT", PURPLE, bg(192, 132, 252))
             print(field("TYPE", "SSH VIP", CYAN))
@@ -652,6 +1023,13 @@ def account_info():
             print(field("EXPIRE", expiry_text(a["expire"])))
             print(field("STATUS", a["status"]))
             print(field("PORTS", "SSH 22 · Dropbear 143 · SSL 443 · WS 80/8080"))
+            print(field("ONLINE NOW", f"YES · {live.get('sessions', 0)} sessions" if live else "NO", GREEN if live else GREY))
+            if live:
+                print(field("NOW TRAFFIC", f"↑ {fmt_bytes(live['up'])} · ↓ {fmt_bytes(live['down'])} · {fmt_bytes(live['total'])}", CYAN))
+                print(field("CONNECTED", fmt_duration(live.get("max_etimes"))))
+            print(field("TOTAL USED", f"↑ {fmt_bytes(u.get('up', 0))} · ↓ {fmt_bytes(u.get('down', 0))} · {fmt_bytes(int(u.get('up', 0)) + int(u.get('down', 0)))}", CYAN))
+            print(field("COUNTED SINCE", str(usage_state.get("started", "-"))[:16]))
+            print(field("LAST SEEN", str(u.get("last_seen", "-"))[:16]))
     for a in xray_accounts():
         if a["alias"].lower() == name.lower():
             found = True
@@ -670,16 +1048,28 @@ def account_info():
     pause()
 
 def online_users():
-    sessions = active_ssh_sessions()
+    details = ssh_session_details()
+    summary = ssh_active_summary(details)
+    try:
+        usage_state = update_ssh_usage(details)
+    except Exception:
+        usage_state = load_ssh_usage()
+    totals = ssh_usage_totals(usage_state)
     stats = xray_stats()
-    title("08 · ONLINE USERS", f"SSH sessions now: {sum(sessions.values())} · Xray users with traffic: {len(stats)}")
-    card("SSH SESSIONS", GREEN, bg(74, 222, 128))
-    table_head([("USERNAME", 24), ("SESSIONS", 16), ("STATUS", 16)])
-    if sessions:
-        for user, count in sorted(sessions.items()):
-            print(f"  {WHITE}{user:<24}{RESET}{YELLOW}{count:<16}{RESET}{pill('ONLINE', bg(74, 222, 128))}")
+    title("08 · ONLINE USERS", f"Active now: {summary['users']} SSH users · {summary['sessions']} sessions · counted by user, not by IP")
+    card("SSH ACTIVE NOW", GREEN, bg(74, 222, 128))
+    print(field("ACTIVE USERS", f"{summary['users']} users", GREEN))
+    print(field("SESSIONS", f"{summary['sessions']} established sessions"))
+    print(field("NOW TRAFFIC", f"↑ {fmt_bytes(summary['up'])} · ↓ {fmt_bytes(summary['down'])} · {fmt_bytes(summary['total'])}", CYAN))
+    print(field("SSH TOTAL", f"{fmt_bytes(totals['total'])} since {str(usage_state.get('started', '-'))[:16]}", CYAN))
+    print()
+    table_head([("USERNAME", 18), ("SESSIONS", 10), ("UP", 12), ("DOWN", 12), ("TOTAL", 12), ("STATUS", 10)])
+    if summary["per_user"]:
+        for user, v in sorted(summary["per_user"].items(), key=lambda x: -x[1]["total"]):
+            print(f"  {WHITE}{user:<18}{RESET}{YELLOW}{v['sessions']:<10}{RESET}{GREEN}{fmt_bytes(v['up']):<12}{RESET}{CYAN}{fmt_bytes(v['down']):<12}{RESET}{BOLD}{fmt_bytes(v['total']):<12}{RESET}{pill('ONLINE', bg(74, 222, 128))}")
     else:
-        print(f"  {GREY}No active SSH sessions right now{RESET}")
+        print(f"  {GREY}No active SSH users right now{RESET}")
+    print(f"  {GREY}Active = established SSH/Dropbear/WS sessions right now · connection IPs are not counted{RESET}")
     print()
     card("XRAY ACTIVITY", CYAN, bg(34, 211, 238))
     table_head([("ALIAS", 24), ("TRAFFIC", 20), ("STATUS", 16)])
@@ -688,6 +1078,102 @@ def online_users():
             print(f"  {WHITE}{alias:<24}{RESET}{CYAN}{fmt_bytes(v['up'] + v['down']):<20}{RESET}{pill('ACTIVE', bg(34, 211, 238))}")
     else:
         print(f"  {GREY}No Xray traffic counters yet{RESET}")
+    pause()
+
+def ssh_traffic():
+    details = ssh_session_details()
+    summary = ssh_active_summary(details)
+    try:
+        usage_state = update_ssh_usage(details)
+    except Exception:
+        usage_state = load_ssh_usage()
+    totals = ssh_usage_totals(usage_state)
+    started = str(usage_state.get("started", "-"))[:16]
+    title("22 · SSH TRAFFIC", f"Active now: {summary['users']} users · {summary['sessions']} sessions · total {fmt_bytes(totals['total'])} since {started}")
+    card("ACTIVE NOW · CURRENT SESSIONS", GREEN, bg(74, 222, 128))
+    print(field("ACTIVE USERS", f"{summary['users']} users · {summary['sessions']} sessions", GREEN))
+    print(field("NOW TRAFFIC", f"↑ {fmt_bytes(summary['up'])} · ↓ {fmt_bytes(summary['down'])} · {fmt_bytes(summary['total'])}", CYAN))
+    print()
+    table_head([("USERNAME", 18), ("SESSIONS", 10), ("CONNECTED", 12), ("UP", 12), ("DOWN", 12), ("TOTAL", 12)])
+    if summary["per_user"]:
+        for user, v in sorted(summary["per_user"].items(), key=lambda x: -x[1]["total"]):
+            via = "/".join(sorted(v["transports"]))
+            print(f"  {WHITE}{user:<18}{RESET}{YELLOW}{v['sessions']:<10}{RESET}{GREY}{fmt_duration(v.get('max_etimes')):<12}{RESET}{GREEN}{fmt_bytes(v['up']):<12}{RESET}{CYAN}{fmt_bytes(v['down']):<12}{RESET}{BOLD}{fmt_bytes(v['total']):<12}{RESET}")
+            print(f"  {'':<18}{GREY}via {via}{RESET}")
+    else:
+        print(f"  {GREY}No active SSH users right now{RESET}")
+    print()
+    card("TOTAL PER USER", PURPLE, bg(192, 132, 252))
+    usage_users = usage_state.get("users", {}) or {}
+    accounts = {a["user"] for a in ssh_accounts()}
+    names = sorted(set(usage_users) | accounts, key=str.lower)
+    rows = []
+    for user in names:
+        u = usage_users.get(user, {}) or {}
+        up, down = int(u.get("up", 0)), int(u.get("down", 0))
+        rows.append((user, up, down, up + down, str(u.get("last_seen", "-"))[:16]))
+    top = max([r[3] for r in rows] or [1])
+    if rows:
+        for user, up, down, used, last_seen in sorted(rows, key=lambda x: -x[3]):
+            live = summary["per_user"].get(user, {}).get("sessions", 0)
+            mark = f" {pill(f'ONLINE {live}', bg(74, 222, 128))}" if live else ""
+            print(f"  {WHITE}{user:<18}{RESET} {bar(100 * used / top, 16)} {BOLD}{fmt_bytes(used)}{RESET}{mark}")
+            print(f"  {'':<18} {GREEN}↑ {fmt_bytes(up)}{RESET}   {CYAN}↓ {fmt_bytes(down)}{RESET}   {GREY}last {last_seen}{RESET}")
+    else:
+        print(f"  {GREY}No SSH usage counted yet{RESET}")
+    print()
+    card("SERVER", CYAN, bg(34, 211, 238))
+    srv = server_traffic()
+    print(field("SSH TOTAL", f"↑ {fmt_bytes(totals['up'])} · ↓ {fmt_bytes(totals['down'])} · {fmt_bytes(totals['total'])}", CYAN))
+    print(field("COUNTED SINCE", started))
+    print(field("INTERFACE", f"{srv['iface']} · {srv['source']}"))
+    if srv.get("today"):
+        print(field("TODAY", f"RX {fmt_bytes(srv['today']['rx'])} · TX {fmt_bytes(srv['today']['tx'])}"))
+    if srv.get("month"):
+        print(field("THIS MONTH", f"RX {fmt_bytes(srv['month']['rx'])} · TX {fmt_bytes(srv['month']['tx'])}"))
+    if srv.get("total"):
+        print(field("SERVER TOTAL", f"RX {fmt_bytes(srv['total']['rx'])} · TX {fmt_bytes(srv['total']['tx'])}"))
+    print(f"\n  {GREY}SSH usage updates every 30s · active users are counted by username, never by IP{RESET}")
+    choice = ask("R reset SSH counters, ENTER back", "")
+    if choice.strip().lower() == "r":
+        confirm = ask("Type RESET to clear SSH counters")
+        if confirm == "RESET":
+            reset_ssh_usage()
+            ok("SSH counters reset")
+        else:
+            err("Reset cancelled")
+        pause()
+
+def server_traffic_screen():
+    details = ssh_session_details()
+    summary = ssh_active_summary(details)
+    try:
+        usage_state = update_ssh_usage(details)
+    except Exception:
+        usage_state = load_ssh_usage()
+    totals = ssh_usage_totals(usage_state)
+    stats = xray_stats()
+    xray_total = sum(v["up"] + v["down"] for v in stats.values())
+    srv = server_traffic()
+    title("23 · SERVER TRAFFIC", f"SSH active now: {summary['users']} users · {summary['sessions']} sessions")
+    card("ACCOUNTED TRAFFIC", CYAN, bg(34, 211, 238))
+    print(field("SSH TOTAL", f"↑ {fmt_bytes(totals['up'])} · ↓ {fmt_bytes(totals['down'])} · {fmt_bytes(totals['total'])}", CYAN))
+    print(field("SSH NOW", f"↑ {fmt_bytes(summary['up'])} · ↓ {fmt_bytes(summary['down'])} · {fmt_bytes(summary['total'])}"))
+    print(field("XRAY TOTAL", fmt_bytes(xray_total), CYAN))
+    print(field("SSH + XRAY", fmt_bytes(totals["total"] + xray_total), GREEN))
+    print(field("SSH SINCE", str(usage_state.get("started", "-"))[:16]))
+    print()
+    card("SERVER INTERFACE", PURPLE, bg(192, 132, 252))
+    print(field("INTERFACE", srv["iface"]))
+    print(field("SOURCE", srv["source"]))
+    if srv.get("today"):
+        print(field("TODAY", f"RX {fmt_bytes(srv['today']['rx'])} · TX {fmt_bytes(srv['today']['tx'])} · {fmt_bytes(srv['today']['rx'] + srv['today']['tx'])}"))
+    if srv.get("month"):
+        print(field("THIS MONTH", f"RX {fmt_bytes(srv['month']['rx'])} · TX {fmt_bytes(srv['month']['tx'])} · {fmt_bytes(srv['month']['rx'] + srv['month']['tx'])}"))
+    if srv.get("total"):
+        label = "ALL TIME" if srv["source"] == "vnstat" else "SINCE BOOT"
+        print(field(label, f"RX {fmt_bytes(srv['total']['rx'])} · TX {fmt_bytes(srv['total']['tx'])} · {fmt_bytes(srv['total']['rx'] + srv['total']['tx'])}"))
+    print(f"\n  {GREY}Interface totals include every service · SSH/Xray totals are per-account accounting{RESET}")
     pause()
 
 def traffic():
@@ -1008,13 +1494,14 @@ def about_panel():
     print(field("EDITION", "PREMIUM VPS PANEL · VIP", PURPLE))
     print(field("SERVER", f"{LOCATION} · {SERVER_IP}"))
     print(field("DOMAIN", domain(), CYAN))
-    print(field("ENGINE", "Eclipse Tunnel state"))
+    print(field("ENGINE", "REDOOX Tunnel state"))
     print(field("ACCOUNTS", f"SSH {len(ssh_accounts())} · Xray {len(xray_accounts())}", YELLOW))
     print()
     card("FEATURES", CYAN, bg(34, 211, 238))
     features = [
         "Create SSH / VLESS / VMess / Trojan / Shadowsocks",
         "Trial 1 day · List · Info / Link · Online · Traffic",
+        "SSH traffic per user · active users now by username, not IP",
         "Renew / Edit · Delete with exact-name confirmation",
         "Status · Clean RAM · Live test · Packet test · Backup",
         "Domain / SSL · SSH banner / ports",
@@ -1032,6 +1519,42 @@ def main():
         return 0
     if "--check" in sys.argv:
         print(f"ssh={len(ssh_accounts())} xray={len(xray_accounts())} domain={domain()}")
+        return 0
+    if "--ssh-usage-update" in sys.argv:
+        details = ssh_session_details()
+        summary = ssh_active_summary(details)
+        state = update_ssh_usage(details)
+        totals = ssh_usage_totals(state)
+        print(json.dumps({
+            "active_users": summary["users"],
+            "sessions": summary["sessions"],
+            "current_up": summary["up"],
+            "current_down": summary["down"],
+            "current_total": summary["total"],
+            "cumulative_up": totals["up"],
+            "cumulative_down": totals["down"],
+            "cumulative_total": totals["total"],
+            "started": state.get("started"),
+            "updated": state.get("updated"),
+            "per_user": {
+                u: {"sessions": v["sessions"], "up": v["up"], "down": v["down"], "total": v["total"]}
+                for u, v in summary["per_user"].items()
+            },
+        }))
+        return 0
+    if "--ssh-usage" in sys.argv:
+        details = ssh_session_details()
+        summary = ssh_active_summary(details)
+        state = update_ssh_usage(details)
+        totals = ssh_usage_totals(state)
+        print(f"active_users={summary['users']} sessions={summary['sessions']}")
+        print(f"current_total={fmt_bytes(summary['total'])} cumulative_total={fmt_bytes(totals['total'])} since={state.get('started')}")
+        for user, v in sorted(summary["per_user"].items()):
+            print(f"{user} sessions={v['sessions']} up={fmt_bytes(v['up'])} down={fmt_bytes(v['down'])} total={fmt_bytes(v['total'])}")
+        return 0
+    if "--ssh-usage-reset" in sys.argv:
+        state = reset_ssh_usage()
+        print(f"reset ok since={state.get('started')}")
         return 0
     actions = {
         "1": lambda: create_ssh(), "01": lambda: create_ssh(),
@@ -1055,12 +1578,14 @@ def main():
         "19": banner_ports,
         "20": about_panel,
         "21": trial,
+        "22": ssh_traffic,
+        "23": server_traffic_screen,
     }
     while True:
         clear()
         print(dashboard())
         try:
-            choice = input(f"\n{chip('>', bg(74, 222, 128))} {WHITE}Select option{RESET} {GREY}[ 1-21 ]{RESET} ").strip()
+            choice = input(f"\n{chip('>', bg(74, 222, 128))} {WHITE}Select option{RESET} {GREY}[ 1-23 ]{RESET} ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
