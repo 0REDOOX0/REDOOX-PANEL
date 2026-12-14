@@ -1,6 +1,6 @@
 # REDOOX PANEL
 
-Premium VPS tunnel panel: Xray (VLESS / VMess / Trojan / Shadowsocks, WS + gRPC), VLESS REALITY + Vision on 443, Vision over WS (VLESS Encryption), SSH + Dropbear + SSH WebSocket, OpenVPN (TCP/UDP/992), UDP Custom, BadVPN UDPGW, ProxyDT, web panel and terminal panel with per-user SSH usage accounting.
+Premium VPS tunnel panel: Xray (VLESS / VMess / Trojan / Shadowsocks over WS, gRPC and HTTPUpgrade — every account gets TLS and non-TLS links for each transport), VLESS REALITY + Vision on 443, Vision over WS (VLESS Encryption), SSH + Dropbear + SSH WebSocket, OpenVPN (TCP/UDP/992), UDP Custom, BadVPN UDPGW, ProxyDT, web panel and terminal panel with per-user SSH usage accounting.
 
 ## Install
 
@@ -39,3 +39,15 @@ Point the domain DNS A record to the server IP before installing.
 | Web panel | 2087 |
 
 SSH WebSocket path: `/fightertunnelssh` · VLESS path: `/vless` · Trojan path: `/trojan-ws` · Vision WS path: `/vision-ws`
+
+## Transports and links
+
+Every Xray account works on all transports with the same credential:
+
+| Transport | TLS | Non-TLS |
+| --- | --- | --- |
+| WebSocket | 443, paths `/vless` `/vmess` `/trojan-ws` `/ss-ws` | 80, same paths |
+| gRPC | 443, services `vless-grpc` `vmess-grpc` `trojan-grpc` `ss-grpc` | 2052, same services |
+| HTTPUpgrade | 443, paths `/vless-upgrade` `/vmess-upgrade` `/trojan-upgrade` `/ss-upgrade` | 80, same paths |
+
+The terminal panel (`menu`) and the web panel print all links when an account is created or viewed.

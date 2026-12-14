@@ -458,6 +458,14 @@ def xray_create(proto, alias, days):
         cred = secrets.token_hex(12)
         client = {"email": alias, "password": cred, "level": 0}
     clients.append(client)
+    for tr_name, (tr_port, _tr_val) in TRANSPORTS[proto].items():
+        if tr_port == port:
+            continue
+        tr_ib = _inbound(cfg, tr_port)
+        if tr_ib is not None:
+            tr_clients = tr_ib.setdefault("settings", {}).setdefault("clients", [])
+            if not any(c.get("password") == cred or c.get("id") == cred for c in tr_clients):
+                tr_clients.append(dict(client))
     err = _apply_xray(cfg)
     if err:
         return err
@@ -480,39 +488,78 @@ def xray_delete(cred):
     if proto in XRAY_PROTOS:
         port, _, _ = XRAY_PROTOS[proto]
         cfg = load_json(XRAY_CFG)
-        ib = _inbound(cfg, port)
-        if ib is not None:
+        for ib in cfg.get("inbounds", []):
             clients = ib.get("settings", {}).get("clients", [])
-            ib["settings"]["clients"] = [
-                c for c in clients if c.get("password") != cred and c.get("id") != cred
-            ]
-            err = _apply_xray(cfg)
-            if err:
-                return err
+            if clients:
+                ib["settings"]["clients"] = [
+                    c for c in clients if c.get("password") != cred and c.get("id") != cred
+                ]
+        err = _apply_xray(cfg)
+        if err:
+            return err
     bd["xray_users"].pop(cred, None)
     save_json_atomic(BOT_DATA, bd)
     return None
 
 
-def xray_link(u):
+TRANSPORTS = {
+    "vless": {"ws": (10012, "/vless"), "grpc": (10005, "vless-grpc"), "upgrade": (10021, "/vless-upgrade")},
+    "vmess": {"ws": (10002, "/vmess"), "grpc": (10006, "vmess-grpc"), "upgrade": (10022, "/vmess-upgrade")},
+    "trojan": {"ws": (10013, "/trojan-ws"), "grpc": (10007, "trojan-grpc"), "upgrade": (10023, "/trojan-upgrade")},
+    "shadowsocks": {"ws": (10004, "/ss-ws"), "grpc": (10008, "ss-grpc"), "upgrade": (10024, "/ss-upgrade")},
+}
+GRPC_NTLS_PORT = 2052
+
+def xray_links_for(proto, cred, alias):
     d = domain()
-    proto, cred, alias = u["protocol"], u["cred"], u["alias"] or "eclipse"
-    if proto == "trojan":
-        return (f"trojan://{cred}@{d}:443?security=tls&sni={d}&type=ws&host={d}"
-                f"&path=%2Ftrojan-ws#{quote(alias)}")
+    tr = TRANSPORTS[proto]
+    wsp = quote(tr["ws"][1], safe="")
+    upp = quote(tr["upgrade"][1], safe="")
+    svc = tr["grpc"][1]
+    a = quote(alias)
     if proto == "vless":
-        return (f"vless://{cred}@{d}:443?encryption=none&security=tls&sni={d}"
-                f"&type=ws&host={d}&path=%2Fvless#{quote(alias)}")
+        return [
+            ("WS TLS", f"vless://{cred}@{d}:443?encryption=none&security=tls&sni={d}&fp=chrome&type=ws&host={d}&path={wsp}#{a}-WS-TLS"),
+            ("WS NTLS", f"vless://{cred}@{d}:80?encryption=none&security=none&type=ws&host={d}&path={wsp}#{a}-WS-NTLS"),
+            ("GRPC TLS", f"vless://{cred}@{d}:443?encryption=none&security=tls&sni={d}&fp=chrome&type=grpc&serviceName={svc}&mode=gun#{a}-GRPC-TLS"),
+            ("GRPC NTLS", f"vless://{cred}@{d}:{GRPC_NTLS_PORT}?encryption=none&security=none&type=grpc&serviceName={svc}&mode=gun#{a}-GRPC-NTLS"),
+            ("UPGRADE TLS", f"vless://{cred}@{d}:443?encryption=none&security=tls&sni={d}&fp=chrome&type=httpupgrade&host={d}&path={upp}#{a}-UPGRADE-TLS"),
+            ("UPGRADE NTLS", f"vless://{cred}@{d}:80?encryption=none&security=none&type=httpupgrade&host={d}&path={upp}#{a}-UPGRADE-NTLS"),
+        ]
+    if proto == "trojan":
+        return [
+            ("WS TLS", f"trojan://{cred}@{d}:443?security=tls&sni={d}&fp=chrome&type=ws&host={d}&path={wsp}#{a}-WS-TLS"),
+            ("WS NTLS", f"trojan://{cred}@{d}:80?security=none&type=ws&host={d}&path={wsp}#{a}-WS-NTLS"),
+            ("GRPC TLS", f"trojan://{cred}@{d}:443?security=tls&sni={d}&fp=chrome&type=grpc&serviceName={svc}&mode=gun#{a}-GRPC-TLS"),
+            ("GRPC NTLS", f"trojan://{cred}@{d}:{GRPC_NTLS_PORT}?security=none&type=grpc&serviceName={svc}&mode=gun#{a}-GRPC-NTLS"),
+            ("UPGRADE TLS", f"trojan://{cred}@{d}:443?security=tls&sni={d}&fp=chrome&type=httpupgrade&host={d}&path={upp}#{a}-UPGRADE-TLS"),
+            ("UPGRADE NTLS", f"trojan://{cred}@{d}:80?security=none&type=httpupgrade&host={d}&path={upp}#{a}-UPGRADE-NTLS"),
+        ]
     if proto == "vmess":
-        obj = {"v": "2", "ps": alias, "add": d, "port": "443", "id": cred,
-               "aid": "0", "net": "ws", "type": "none", "host": d,
-               "path": "/vmess", "tls": "tls", "sni": d}
-        return "vmess://" + base64.b64encode(json.dumps(obj).encode()).decode()
-    if proto == "shadowsocks":
-        raw = base64.b64encode(f"aes-256-gcm:{cred}".encode()).decode()
-        plugin = quote("v2ray-plugin;mode=websocket;host=" + d + ";path=/ss-ws;tls", safe="")
-        return f"ss://{raw}@{d}:443?plugin={plugin}#{quote(alias)}"
-    return ""
+        def vm(net, port, tls, path, typ="none"):
+            obj = {"v": "2", "ps": alias, "add": d, "port": str(port), "id": cred, "aid": "0", "net": net, "type": typ, "host": d, "path": path, "tls": tls, "sni": d if tls == "tls" else ""}
+            return "vmess://" + base64.b64encode(json.dumps(obj).encode()).decode()
+        return [
+            ("WS TLS", vm("ws", 443, "tls", tr["ws"][1])),
+            ("WS NTLS", vm("ws", 80, "", tr["ws"][1])),
+            ("GRPC TLS", vm("grpc", 443, "tls", svc, "gun")),
+            ("GRPC NTLS", vm("grpc", GRPC_NTLS_PORT, "", svc, "gun")),
+            ("UPGRADE TLS", vm("httpupgrade", 443, "tls", tr["upgrade"][1])),
+            ("UPGRADE NTLS", vm("httpupgrade", 80, "", tr["upgrade"][1])),
+        ]
+    raw = base64.b64encode(f"aes-256-gcm:{cred}".encode()).decode()
+    def ss(port, plugin):
+        return f"ss://{raw}@{d}:{port}?plugin={quote(plugin, safe='')}#{a}"
+    return [
+        ("WS TLS", ss(443, f"v2ray-plugin;mode=websocket;host={d};path={tr['ws'][1]};tls")),
+        ("WS NTLS", ss(80, f"v2ray-plugin;mode=websocket;host={d};path={tr['ws'][1]}")),
+        ("GRPC TLS", ss(443, f"v2ray-plugin;mode=grpc;host={d};serviceName={svc};tls")),
+        ("GRPC NTLS", ss(GRPC_NTLS_PORT, f"v2ray-plugin;mode=grpc;host={d};serviceName={svc}")),
+    ]
+
+def xray_link(u):
+    links = xray_links_for(u["protocol"], u["cred"], u["alias"] or "redoox")
+    return links[0][1] if links else ""
 
 
 def _xray_stats_raw():
@@ -763,7 +810,7 @@ def status_data(name):
             return {
                 "found": True, "kind": "xray", "name": name,
                 "protocol": XRAY_PROTOS.get(u["protocol"], ("", "", u["protocol"]))[2],
-                "transport": "WebSocket + TLS · 443",
+                "transport": "WS + gRPC + Upgrade · TLS/NTLS",
                 "icon": "⚡", "expired": rem_txt == "expired",
                 "online": online, "last_seen": ls,
                 "speed_up": round(up_s), "speed_down": round(down_s), "spark": [round(x) for x in spark],
@@ -773,6 +820,7 @@ def status_data(name):
                 "remaining": rem_txt, "progress": prog,
                 "location": SERVER_LOCATION, "flag": SERVER_FLAG,
                 "link": xray_link(u),
+                "links": xray_links_for(u["protocol"], u["cred"], u["alias"] or "redoox"),
             }
     for a in ssh_accounts():
         if a["user"] == name:
@@ -1077,9 +1125,9 @@ class Handler(BaseHTTPRequestHandler):
         prog = d["progress"] if d["progress"] is not None else 0
         created_row = (f"<div class='srow'><span>🗓️ Created</span><b>{esc(d['created'])}</b></div>"
                        if d["created"] else "")
-        link_block = (f"""<input class="linkbox" id="cfglink" readonly value="{esc(d['link'])}" onclick="this.select()">
-<button class="ghost" style="width:100%;margin-top:8px" onclick="navigator.clipboard.writeText(document.getElementById('cfglink').value)">📋 Copy config link</button>"""
-                      if d["link"] else "")
+        link_block = "".join(
+            f"<p class='small'>{esc(lbl)}</p><input class='linkbox' readonly value='{esc(lnk)}' onclick='this.select()'>"
+            for lbl, lnk in d.get("links", []))
         inner = f"""
 <div class="scard">
   <div class="sicon">{d['icon']}</div>
@@ -1387,6 +1435,9 @@ setInterval(function(){{fetch('{BASE_PATH}/status/'+encodeURIComponent(NAME)+'.j
         st = xray_stats().get(u["alias"], {"up": 0, "down": 0})
         ls = xray_last_seen(u["alias"]) or "—"
         link = xray_link(u)
+        all_links = "".join(
+            f"<p class='small'>{esc(lbl)}</p><input class='linkbox' readonly value='{esc(lnk)}' onclick='this.select()'>"
+            for lbl, lnk in xray_links_for(u["protocol"], u["cred"], u["alias"] or "redoox"))
         conn = xray_conn_stats(u["alias"])
         body = f"""
 <h2 class="pt">⚡ {esc(u['alias'])} <span class='pill blue'>{esc(XRAY_PROTOS.get(u['protocol'], ('', '', u['protocol']))[2])}</span></h2>
@@ -1401,8 +1452,8 @@ setInterval(function(){{fetch('{BASE_PATH}/status/'+encodeURIComponent(NAME)+'.j
 <div class="card"><h3>🌐 IPs using this account ({conn['ip_count']})</h3>
 <table><tr><th>IP</th><th>Connections</th></tr>{''.join(f"<tr><td><code>{esc(ip)}</code></td><td>{n}</td></tr>" for ip, n in conn['ips'][:20]) or "<tr><td colspan='2' class='small'>No IPs recorded yet — tracking started 2026-11-25</td></tr>"}</table>
 <p class="small">Counted from the Xray access log since IP tracking was enabled. If the app connects through Cloudflare, these are Cloudflare entry IPs, not the phone's own IP.</p></div>
-<div class="card"><h3>Connection link</h3>
-<input class="linkbox" readonly value="{esc(link)}" onclick="this.select()">
+<div class="card"><h3>Connection links</h3>
+{all_links}
 <div class="kv" style="margin-top:14px">
 <div>Credential</div><div><code>{esc(u['cred'])}</code></div>
 <div>Server</div><div><code>{esc(domain())}:443</code> · WS · TLS · path <code>{esc(XRAY_PROTOS.get(u['protocol'], ('', '', ''))[1])}</code></div>

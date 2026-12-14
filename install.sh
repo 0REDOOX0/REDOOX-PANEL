@@ -101,6 +101,10 @@ cfg = {
     grpc_inbound("vmess-grpc", 10006, "vmess", "vmess-grpc", []),
     grpc_inbound("trojan-grpc", 10007, "trojan", "trojan-grpc", []),
     grpc_inbound("ss-grpc", 10008, "shadowsocks", "ss-grpc", []),
+    {"tag": "vless-upgrade", "listen": "127.0.0.1", "port": 10021, "protocol": "vless", "settings": {"clients": [], "decryption": "none"}, "streamSettings": {"network": "httpupgrade", "security": "none", "httpupgradeSettings": {"path": "/vless-upgrade", "acceptProxyProtocol": True}}},
+    {"tag": "vmess-upgrade", "listen": "127.0.0.1", "port": 10022, "protocol": "vmess", "settings": {"clients": []}, "streamSettings": {"network": "httpupgrade", "security": "none", "httpupgradeSettings": {"path": "/vmess-upgrade", "acceptProxyProtocol": True}}},
+    {"tag": "trojan-upgrade", "listen": "127.0.0.1", "port": 10023, "protocol": "trojan", "settings": {"clients": []}, "streamSettings": {"network": "httpupgrade", "security": "none", "httpupgradeSettings": {"path": "/trojan-upgrade", "acceptProxyProtocol": True}}},
+    {"tag": "ss-upgrade", "listen": "127.0.0.1", "port": 10024, "protocol": "shadowsocks", "settings": {"clients": [], "network": "tcp,udp"}, "streamSettings": {"network": "httpupgrade", "security": "none", "httpupgradeSettings": {"path": "/ss-upgrade", "acceptProxyProtocol": True}}},
     {"tag": "vless-reality", "listen": "127.0.0.1", "port": 10017, "protocol": "vless", "settings": {"clients": [{"id": "$REALITY_UUID", "flow": "xtls-rprx-vision", "email": "redoox@redoox"}], "decryption": "none"}, "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {"show": False, "dest": "www.microsoft.com:443", "xver": 0, "serverNames": ["www.microsoft.com"], "privateKey": "$REALITY_PRIVATE", "shortIds": ["$SHORT_ID"]}}},
     {"tag": "vless-vision-ws", "listen": "127.0.0.1", "port": 10019, "protocol": "vless", "settings": {"clients": [{"id": "$VISION_UUID", "flow": "xtls-rprx-vision", "email": "vision-ws@redoox"}], "decryption": "$VISION_DECRYPTION"}, "streamSettings": {"network": "ws", "security": "none", "wsSettings": {"path": "/vision-ws", "acceptProxyProtocol": True}}}
   ],
@@ -179,7 +183,15 @@ frontend ssl_frontend
     tcp-request inspect-delay 5s
     tcp-request content accept if HTTP
     acl acl_http2 ssl_fc_alpn -i h2
-    use_backend grpc_backend if acl_http2
+    use_backend recir_grpc if acl_http2
+    acl acl_path_vlessup path -i -m beg /vless-upgrade
+    use_backend vlessup_backend if acl_path_vlessup
+    acl acl_path_vmessup path -i -m beg /vmess-upgrade
+    use_backend vmessup_backend if acl_path_vmessup
+    acl acl_path_trojanup path -i -m beg /trojan-upgrade
+    use_backend trojanup_backend if acl_path_trojanup
+    acl acl_path_ssup path -i -m beg /ss-upgrade
+    use_backend ssup_backend if acl_path_ssup
     acl acl_path_visionws path -i -m beg /vision-ws
     use_backend visionws_backend if acl_path_visionws
     acl acl_path_vless path -i -m beg /vless
@@ -200,8 +212,64 @@ frontend ssl_frontend
     use_backend panel_backend if acl_path_panel
     default_backend nginx_backend
 
-backend grpc_backend
-    server grpc1 127.0.0.1:10005 send-proxy-v2
+backend recir_grpc
+    server grpc1 abns@haproxy-grpc send-proxy-v2
+
+backend vlessup_backend
+    server vlessup1 127.0.0.1:10021 send-proxy-v2
+
+backend vmessup_backend
+    server vmessup1 127.0.0.1:10022 send-proxy-v2
+
+backend trojanup_backend
+    server trojanup1 127.0.0.1:10023 send-proxy-v2
+
+backend ssup_backend
+    server ssup1 127.0.0.1:10024 send-proxy-v2
+
+frontend grpc_frontend
+    mode http
+    bind abns@haproxy-grpc accept-proxy
+    timeout client 1h
+    acl acl_grpc_vless path_beg /vless-grpc
+    use_backend vless_grpc_backend if acl_grpc_vless
+    acl acl_grpc_vmess path_beg /vmess-grpc
+    use_backend vmess_grpc_backend if acl_grpc_vmess
+    acl acl_grpc_trojan path_beg /trojan-grpc
+    use_backend trojan_grpc_backend if acl_grpc_trojan
+    acl acl_grpc_ss path_beg /ss-grpc
+    use_backend ss_grpc_backend if acl_grpc_ss
+    default_backend vless_grpc_backend
+
+frontend grpc_plain_frontend
+    mode http
+    bind *:2052 alpn h2,http/1.1
+    timeout client 1h
+    acl acl_grpc_vless path_beg /vless-grpc
+    use_backend vless_grpc_backend if acl_grpc_vless
+    acl acl_grpc_vmess path_beg /vmess-grpc
+    use_backend vmess_grpc_backend if acl_grpc_vmess
+    acl acl_grpc_trojan path_beg /trojan-grpc
+    use_backend trojan_grpc_backend if acl_grpc_trojan
+    acl acl_grpc_ss path_beg /ss-grpc
+    use_backend ss_grpc_backend if acl_grpc_ss
+    default_backend vless_grpc_backend
+
+backend vless_grpc_backend
+    mode http
+    server g1 127.0.0.1:10005 proto h2
+
+backend vmess_grpc_backend
+    mode http
+    server g1 127.0.0.1:10006 proto h2
+
+backend trojan_grpc_backend
+    mode http
+    server g1 127.0.0.1:10007 proto h2
+
+backend ss_grpc_backend
+    mode http
+    server g1 127.0.0.1:10008 proto h2
 
 backend visionws_backend
     server visionws1 127.0.0.1:10019 send-proxy-v2
@@ -507,6 +575,7 @@ ufw allow 2087/tcp >/dev/null 2>&1 || true
 ufw allow 7300/tcp >/dev/null 2>&1 || true
 ufw allow 8080/tcp >/dev/null 2>&1 || true
 ufw allow 8081/tcp >/dev/null 2>&1 || true
+ufw allow 2052/tcp >/dev/null 2>&1 || true
 ufw allow 10015/tcp >/dev/null 2>&1 || true
 ufw --force enable >/dev/null 2>&1 || true
 
