@@ -20,8 +20,8 @@ Point the domain DNS A record to the server IP before installing.
 
 ## After install
 
-- Terminal panel: `menu`
 - Web panel: `https://YOUR-DOMAIN:2087/panel-x/`
+- Terminal commands: one file per job in `/usr/local/bin` (see below)
 - REALITY link: `/etc/redoox/reality.txt`
 - Vision WS link: `/etc/redoox/vision-ws.txt`
 
@@ -50,4 +50,27 @@ Every Xray account works on all transports with the same credential:
 | gRPC | 443, services `vless-grpc` `vmess-grpc` `trojan-grpc` `ss-grpc` | 2052, same services |
 | HTTPUpgrade | 443, paths `/vless-upgrade` `/vmess-upgrade` `/trojan-upgrade` `/ss-upgrade` | 80, same paths |
 
-The terminal panel (`menu`) and the web panel print all links when an account is created or viewed.
+Every command and the web panel print all links when an account is created or viewed.
+
+## Commands
+
+Each job is its own file — run it with arguments or without (it will ask):
+
+| Command | Job |
+| --- | --- |
+| `add-ssh <user> <password> <days>` | Create SSH account |
+| `del-ssh <user>` | Delete SSH account |
+| `renew-ssh <user> <days>` | Renew SSH account |
+| `list-ssh` | List SSH accounts with usage |
+| `ssh-usage` | Per-user SSH traffic |
+| `add-vless <alias> <days>` | Create VLESS account + all links |
+| `add-vmess <alias> <days>` | Create VMess account + all links |
+| `add-trojan <alias> <days>` | Create Trojan account + all links |
+| `add-ss <alias> <days>` | Create Shadowsocks account + all links |
+| `del-vless <alias>` / `del-vmess` / `del-trojan` / `del-ss` | Delete Xray account |
+| `renew-xray <alias> <days>` | Renew Xray account |
+| `list-xray` | List Xray accounts |
+| `xray-link <alias>` | Show all links of an account |
+| `status` | Service states |
+| `backup` | Backup account state |
+| `restart-services [name...]` | Restart services |

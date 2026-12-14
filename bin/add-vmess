@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+import os
+import sys
+for _p in ("/usr/local/lib/redoox", os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")):
+    if os.path.exists(os.path.join(_p, "redoox_common.py")):
+        sys.path.insert(0, _p)
+        break
+import redoox_common as rc
+
+def arg(i, prompt, default=""):
+    if len(sys.argv) > i and sys.argv[i]:
+        return sys.argv[i]
+    v = input(prompt).strip()
+    return v or default
+
+def days_arg(i):
+    v = arg(i, "Days [30]: ", "30")
+    try:
+        d = int(v)
+    except Exception:
+        return None
+    return d if d > 0 else None
+
+def main():
+    alias = arg(1, "Alias / username: ")
+    days = days_arg(2)
+    if not alias or days is None:
+        print("Usage: add-vmess <alias> <days>")
+        return 1
+    e, cred = rc.xray_create("vmess", alias, days)
+    if e:
+        print(e)
+        return 1
+    print("VMESS account created")
+    print("ALIAS", alias)
+    print("EXPIRE", rc.days_to_date(days))
+    rc.print_links("vmess", cred, alias)
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

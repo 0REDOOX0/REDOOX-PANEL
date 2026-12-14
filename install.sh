@@ -340,14 +340,16 @@ fetch_file() {
   fi
 }
 
-fetch_file redoox-menu /usr/local/bin/redoox-menu
+mkdir -p /usr/local/lib/redoox
+fetch_file redoox_common.py /usr/local/lib/redoox/redoox_common.py
+for cmd in add-ssh del-ssh renew-ssh list-ssh ssh-usage add-vless del-vless add-vmess del-vmess add-trojan del-trojan add-ss del-ss renew-xray list-xray xray-link status backup restart-services; do
+  fetch_file "bin/$cmd" "/usr/local/bin/$cmd"
+  chmod +x "/usr/local/bin/$cmd"
+done
 fetch_file ws-bridge.py /usr/local/bin/ws-bridge.py
 fetch_file panel.py /opt/web-panel/panel.py
 fetch_file proxydt.py /usr/local/bin/proxydt.py
-chmod +x /usr/local/bin/redoox-menu /usr/local/bin/ws-bridge.py /usr/local/bin/proxydt.py
-ln -sf /usr/local/bin/redoox-menu /usr/local/bin/menu
-ln -sf /usr/local/bin/redoox-menu /usr/local/bin/menu-old
-ln -sf /usr/local/bin/redoox-menu /usr/local/bin/eclipse-menu
+chmod +x /usr/local/bin/ws-bridge.py /usr/local/bin/proxydt.py
 
 python3 - <<PYEOF
 import hashlib, json
@@ -442,7 +444,7 @@ After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /usr/local/bin/redoox-menu --ssh-usage-update
+ExecStart=/usr/local/bin/ssh-usage --update
 Nice=10
 EOF
 
@@ -595,7 +597,7 @@ fi
 echo ""
 echo "REDOOX PANEL INSTALLED"
 echo "Domain: $DOMAIN"
-echo "Menu: menu"
+echo "Commands: add-ssh add-vless add-vmess add-trojan add-ss list-ssh list-xray status"
 echo "Web panel: https://$DOMAIN:2087/panel-x/"
 echo "Panel user: $PANEL_USER"
 echo "Panel password: $PANEL_PASS"

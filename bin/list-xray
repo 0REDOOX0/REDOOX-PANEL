@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+import os
+import sys
+for _p in ("/usr/local/lib/redoox", os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")):
+    if os.path.exists(os.path.join(_p, "redoox_common.py")):
+        sys.path.insert(0, _p)
+        break
+import redoox_common as rc
+
+def arg(i, prompt, default=""):
+    if len(sys.argv) > i and sys.argv[i]:
+        return sys.argv[i]
+    v = input(prompt).strip()
+    return v or default
+
+def days_arg(i):
+    v = arg(i, "Days [30]: ", "30")
+    try:
+        d = int(v)
+    except Exception:
+        return None
+    return d if d > 0 else None
+
+def main():
+    accounts = rc.xray_accounts()
+    print(f"{'ALIAS':<20} {'PROTOCOL':<16} EXPIRE")
+    for a in accounts:
+        print(f"{a['alias']:<20} {a['protocol'].upper():<16} {a['expire']}")
+    if not accounts:
+        print("No Xray accounts")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
