@@ -7,13 +7,13 @@ Premium VPS tunnel panel: Xray (VLESS / VMess / Trojan / Shadowsocks over WS, gR
 Ubuntu 22.04 / Debian 12, run as root:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/0REDOOX0/REDOOX-PANEL/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/0REDOOX0/REDOOX-PANEL/main/setup.sh)
 ```
 
 With a domain (recommended, gets a Let's Encrypt certificate):
 
 ```bash
-DOMAIN=example.com PANEL_PASS=yourpassword bash <(curl -fsSL https://raw.githubusercontent.com/0REDOOX0/REDOOX-PANEL/main/install.sh)
+DOMAIN=example.com PANEL_PASS=yourpassword bash <(curl -fsSL https://raw.githubusercontent.com/0REDOOX0/REDOOX-PANEL/main/setup.sh)
 ```
 
 Point the domain DNS A record to the server IP before installing.
@@ -21,7 +21,7 @@ Point the domain DNS A record to the server IP before installing.
 ## After install
 
 - Web panel: `https://YOUR-DOMAIN:2087/panel-x/`
-- Terminal commands: one file per job in `/usr/local/bin` (see below)
+- Terminal menu: `menu` (each job is its own `.sh` file in `/usr/bin`, see below)
 - REALITY link: `/etc/redoox/reality.txt`
 - Vision WS link: `/etc/redoox/vision-ws.txt`
 
@@ -50,27 +50,29 @@ Every Xray account works on all transports with the same credential:
 | gRPC | 443, services `vless-grpc` `vmess-grpc` `trojan-grpc` `ss-grpc` | 2052, same services |
 | HTTPUpgrade | 443, paths `/vless-upgrade` `/vmess-upgrade` `/trojan-upgrade` `/ss-upgrade` | 80, same paths |
 
-Every command and the web panel print all links when an account is created or viewed.
+Every script and the web panel print all links when an account is created or viewed.
 
 ## Commands
 
-Each job is its own file — run it with arguments or without (it will ask):
+Each job is its own bash file in `/usr/bin` — run `menu` or call a file directly with arguments or without (it will ask):
 
 | Command | Job |
 | --- | --- |
-| `add-ssh <user> <password> <days>` | Create SSH account |
-| `del-ssh <user>` | Delete SSH account |
-| `renew-ssh <user> <days>` | Renew SSH account |
-| `list-ssh` | List SSH accounts with usage |
-| `ssh-usage` | Per-user SSH traffic |
-| `add-vless <alias> <days>` | Create VLESS account + all links |
-| `add-vmess <alias> <days>` | Create VMess account + all links |
-| `add-trojan <alias> <days>` | Create Trojan account + all links |
-| `add-ss <alias> <days>` | Create Shadowsocks account + all links |
-| `del-vless <alias>` / `del-vmess` / `del-trojan` / `del-ss` | Delete Xray account |
-| `renew-xray <alias> <days>` | Renew Xray account |
-| `list-xray` | List Xray accounts |
-| `xray-link <alias>` | Show all links of an account |
-| `status` | Service states |
-| `backup` | Backup account state |
-| `restart-services [name...]` | Restart services |
+| `add-ssh.sh <user> <password> <days>` | Create SSH account |
+| `del-ssh.sh <user>` | Delete SSH account |
+| `renew-ssh.sh <user> <days>` | Renew SSH account |
+| `list-ssh.sh` | List SSH accounts with usage |
+| `ssh-usage.sh` | Per-user SSH traffic |
+| `add-vless.sh <alias> <days>` | Create VLESS account + all links |
+| `add-vmess.sh <alias> <days>` | Create VMess account + all links |
+| `add-trojan.sh <alias> <days>` | Create Trojan account + all links |
+| `add-ss.sh <alias> <days>` | Create Shadowsocks account + all links |
+| `del-vless.sh <alias>` / `del-vmess.sh` / `del-trojan.sh` / `del-ss.sh` | Delete Xray account |
+| `renew-xray.sh <alias> <days>` | Renew Xray account |
+| `list-xray.sh` | List Xray accounts |
+| `xray-link.sh <alias>` | Show all links of an account |
+| `running.sh` | Service states |
+| `backup.sh` | Backup account state |
+| `restart.sh [name...]` | Restart services |
+| `restore.sh [stamp]` | Restore a backup |
+| `xp.sh` | Delete expired accounts |
