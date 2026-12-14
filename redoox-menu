@@ -1,0 +1,1080 @@
+#!/usr/bin/env python3
+import base64
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from datetime import date, timedelta
+from urllib.parse import quote
+
+BOT_DATA = os.environ.get("REDOOX_BOT_DATA", "/opt/orxtunnel_bot/bot_data.json")
+XRAY_CFG = os.environ.get("REDOOX_XRAY_CFG", "/usr/local/etc/xray/config.json")
+XRAY_BIN = "/usr/local/bin/xray"
+OLD_MENU = "/usr/local/bin/eclipse-menu"
+DEFAULT_DOMAIN = "ridooox.orex.fun"
+SERVER_IP = "65.20.105.133"
+LOCATION = "Spain, Madrid"
+WIDTH = 76
+
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+
+def fg(r, g, b):
+    return f"\033[38;2;{r};{g};{b}m"
+
+def bg(r, g, b):
+    return f"\033[48;2;{r};{g};{b}m"
+
+PINK = fg(255, 128, 196)
+PURPLE = fg(178, 132, 255)
+CYAN = fg(64, 224, 255)
+TEAL = fg(45, 212, 191)
+GREEN = fg(74, 222, 128)
+YELLOW = fg(250, 204, 21)
+ORANGE = fg(251, 146, 60)
+RED = fg(248, 113, 113)
+GREY = fg(148, 163, 184)
+WHITE = fg(241, 245, 249)
+DARK = fg(15, 23, 42)
+
+SERVICES = [
+    ("xray", "XRAY"),
+    ("haproxy", "HAPROXY"),
+    ("ssh", "SSH"),
+    ("dropbear_custom", "DROPBEAR"),
+    ("ssh-ws", "SSH-WS"),
+    ("udp-custom", "UDP"),
+    ("nginx", "NGINX"),
+    ("openvpn@server-tcp", "OPENVPN TCP"),
+    ("openvpn@server-udp", "OPENVPN UDP"),
+    ("openvpn@server-udp992", "OPENVPN UDP992"),
+    ("badvpn", "BADVPN"),
+    ("proxydt-8081", "PROXYDT"),
+    ("web-panel", "WEB PANEL"),
+]
+
+XRAY_PROTOS = {
+    "vless": (10012, "/vless", "VLESS"),
+    "vmess": (10002, "/vmess", "VMESS"),
+    "trojan": (10013, "/trojan-ws", "TROJAN"),
+    "shadowsocks": (10004, "/ss-ws", "SHADOWSOCKS"),
+}
+
+USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{2,15}$")
+ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,24}$")
+
+def run(cmd, inp=None, timeout=30):
+    try:
+        return subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout)
+    except Exception as e:
+        class R:
+            returncode = 1
+            stdout = ""
+            stderr = str(e)
+        return R()
+
+def load_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {} if default is None else default
+
+def save_json_atomic(path, data):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    try:
+        shutil.copy2(path, f"{path}.redooxbak-{stamp}")
+    except Exception:
+        pass
+    tmp = path + ".redooxtmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+def domain():
+    return load_json(BOT_DATA).get("cloudflare_domain") or DEFAULT_DOMAIN
+
+def days_to_date(days):
+    return (date.today() + timedelta(days=int(days))).isoformat()
+
+def is_expired(exp):
+    try:
+        return date.fromisoformat(str(exp)) < date.today()
+    except Exception:
+        return False
+
+def days_left(exp):
+    try:
+        return (date.fromisoformat(str(exp)) - date.today()).days
+    except Exception:
+        return None
+
+def fmt_bytes(n):
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.2f} {u}"
+        n /= 1024
+
+def gradient_text(text, start=(255, 170, 220), end=(150, 110, 255)):
+    if len(text) <= 1:
+        return fg(*start) + text + RESET
+    out = []
+    for i, ch in enumerate(text):
+        t = i / (len(text) - 1)
+        r = int(start[0] + (end[0] - start[0]) * t)
+        g = int(start[1] + (end[1] - start[1]) * t)
+        b = int(start[2] + (end[2] - start[2]) * t)
+        out.append(fg(r, g, b) + ch)
+    return "".join(out) + RESET
+
+GLYPHS = {
+    "R": ["██████ ", "██   ██", "██████ ", "██  ██ ", "██   ██"],
+    "E": ["███████", "██     ", "█████  ", "██     ", "███████"],
+    "D": ["██████ ", "██   ██", "██   ██", "██   ██", "██████ "],
+    "O": [" █████ ", "██   ██", "██   ██", "██   ██", " █████ "],
+    "X": ["██   ██", " ██ ██ ", "  ███  ", " ██ ██ ", "██   ██"],
+}
+
+def logo():
+    word = "REDOOX"
+    rows = []
+    for i in range(5):
+        rows.append(" ".join(GLYPHS[ch][i] for ch in word))
+    lines = []
+    for row in rows:
+        lines.append(" " + gradient_text(row))
+    lines.append(" " + fg(70, 60, 110) + "░" * (len(rows[0])) + RESET)
+    return lines
+
+def chip(text, color_bg):
+    return color_bg + DARK + BOLD + f" {text} " + RESET
+
+def section(title, color, color_bg, count=None):
+    left = chip(title, color_bg)
+    plain_len = len(title) + 2
+    tail = ""
+    if count is not None:
+        tail = chip(str(count), bg(51, 65, 85))
+        plain_len += len(str(count)) + 3
+    line = color + "─" * max(4, WIDTH - plain_len - 1) + RESET
+    return f"{left} {line}{(' ' + tail) if tail else ''}"
+
+def bar(pct, width=18):
+    pct = max(0, min(100, float(pct or 0)))
+    filled = int(round(width * pct / 100))
+    if pct < 60:
+        color = GREEN
+    elif pct < 85:
+        color = YELLOW
+    else:
+        color = RED
+    return color + "█" * filled + fg(51, 65, 85) + "░" * (width - filled) + RESET
+
+def cpu_pct():
+    try:
+        def snap():
+            vals = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+            return sum(vals), vals[3] + vals[4]
+        t1, i1 = snap()
+        time.sleep(0.25)
+        t2, i2 = snap()
+        if t2 == t1:
+            return 0
+        return round(100 * (1 - (i2 - i1) / (t2 - t1)))
+    except Exception:
+        return 0
+
+def mem_info():
+    try:
+        info = {}
+        for line in open("/proc/meminfo"):
+            parts = line.split()
+            if len(parts) >= 2:
+                info[parts[0].rstrip(":")] = int(parts[1]) * 1024
+        total = info.get("MemTotal", 0)
+        avail = info.get("MemAvailable", 0)
+        used = total - avail
+        return used, total, (100 * used / total if total else 0)
+    except Exception:
+        return 0, 0, 0
+
+def disk_info():
+    try:
+        st = os.statvfs("/")
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = total - free
+        return used, total, (100 * used / total if total else 0)
+    except Exception:
+        return 0, 0, 0
+
+def uptime_text():
+    try:
+        secs = int(float(open("/proc/uptime").read().split()[0]))
+        d, secs = divmod(secs, 86400)
+        h, secs = divmod(secs, 3600)
+        m = secs // 60
+        return f"{d}d {h}h {m}m"
+    except Exception:
+        return "-"
+
+def os_text():
+    try:
+        for line in open("/etc/os-release"):
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    except Exception:
+        pass
+    return "Ubuntu"
+
+def service_active(name):
+    return run(["systemctl", "is-active", name], timeout=10).stdout.strip() == "active"
+
+def ssh_accounts():
+    bd = load_json(BOT_DATA)
+    owners = bd.get("ssh_owners", {}) or {}
+    times = bd.get("ssh_time_users", {}) or {}
+    out = []
+    for user in sorted(owners, key=str.lower):
+        st = run(["passwd", "-S", user], timeout=10)
+        status = "?"
+        if st.returncode == 0:
+            parts = st.stdout.split()
+            if len(parts) > 1:
+                status = "active" if parts[1] == "P" else parts[1]
+        out.append({"user": user, "expire": times.get(user, "-"), "status": status})
+    return out
+
+def xray_accounts():
+    bd = load_json(BOT_DATA)
+    xu = bd.get("xray_users", {}) or {}
+    out = []
+    for cred, meta in xu.items():
+        if isinstance(meta, dict):
+            out.append({
+                "cred": cred,
+                "alias": meta.get("alias", ""),
+                "expire": meta.get("expire", "-"),
+                "protocol": meta.get("protocol", ""),
+            })
+    return sorted(out, key=lambda x: (x["protocol"], x["alias"].lower()))
+
+def active_ssh_sessions():
+    out = {}
+    r = run(["ps", "-eo", "args"], timeout=15)
+    for line in r.stdout.splitlines():
+        m = re.match(r"sshd: ([A-Za-z_][A-Za-z0-9_-]*)@", line.strip())
+        if m:
+            out[m.group(1)] = out.get(m.group(1), 0) + 1
+    return out
+
+def xray_stats():
+    out = {}
+    r = run([XRAY_BIN, "api", "statsquery", "--server=127.0.0.1:10085"], timeout=15)
+    try:
+        data = json.loads(r.stdout)
+        for s in data.get("stat", []):
+            m = re.match(r"user>>>(.+)>>>traffic>>>(uplink|downlink)", s.get("name", ""))
+            if m:
+                out.setdefault(m.group(1), {"up": 0, "down": 0})[
+                    "up" if m.group(2) == "uplink" else "down"
+                ] = int(s.get("value", 0) or 0)
+    except Exception:
+        pass
+    return out
+
+def option(num, label, color_bg):
+    return f"{chip(num, color_bg)} {WHITE}{label:<24}{RESET}"
+
+def dashboard():
+    ssh = ssh_accounts()
+    xray = xray_accounts()
+    sessions = active_ssh_sessions()
+    stats = xray_stats()
+    total_traffic = sum(v["up"] + v["down"] for v in stats.values())
+    expired = sum(1 for a in ssh if is_expired(a["expire"])) + sum(1 for a in xray if is_expired(a["expire"]))
+    proto_counts = {k: 0 for k in XRAY_PROTOS}
+    for a in xray:
+        if a["protocol"] in proto_counts:
+            proto_counts[a["protocol"]] += 1
+    cpu = cpu_pct()
+    mem_used, mem_total, mem_pct = mem_info()
+    disk_used, disk_total, disk_pct = disk_info()
+    svc = [(name, label, service_active(name)) for name, label in SERVICES]
+    all_ok = all(ok for _, _, ok in svc)
+    lines = []
+    lines.extend(logo())
+    lines.append(
+        f"{PINK}{BOLD}PREMIUM VPS PANEL{RESET} {GREY}|{RESET} {PURPLE}{BOLD}VIP EDITION{RESET}"
+        f"   {chip('● ACTIVE' if all_ok else '● CHECK SERVICES', bg(22, 163, 74) if all_ok else bg(220, 38, 38))}"
+    )
+    lines.append(f"{YELLOW}●{RESET} {WHITE}{LOCATION}{RESET} {GREY}·  Eclipse Tunnel  ·{RESET} {CYAN}{SERVER_IP}{RESET}")
+    lines.append("")
+    lines.append(section("SERVER", CYAN, bg(34, 211, 238)))
+    lines.append(f"{GREY}DOMAIN{RESET}  {WHITE}{domain()}{RESET}")
+    lines.append(f"{GREY}OS{RESET}      {WHITE}{os_text()}{RESET}   {GREY}UPTIME{RESET} {WHITE}{uptime_text()}{RESET}")
+    lines.append(f"{GREY}CPU{RESET}     {bar(cpu)} {WHITE}{cpu}%{RESET}")
+    lines.append(f"{GREY}RAM{RESET}     {bar(mem_pct)} {WHITE}{mem_pct:.0f}%{RESET} {GREY}{fmt_bytes(mem_used)} / {fmt_bytes(mem_total)}{RESET}")
+    lines.append(f"{GREY}DISK{RESET}    {bar(disk_pct)} {WHITE}{disk_pct:.0f}%{RESET} {GREY}{fmt_bytes(disk_used)} / {fmt_bytes(disk_total)}{RESET}")
+    lines.append("")
+    lines.append(section("SERVICES", GREEN, bg(74, 222, 128)))
+    svc_text = []
+    for _, label, ok in svc:
+        dot = GREEN + "●" + RESET if ok else RED + "●" + RESET
+        svc_text.append(f"{WHITE}{label}{RESET} {dot}")
+    lines.append("  ".join(svc_text[:6]))
+    lines.append("  ".join(svc_text[6:]))
+    lines.append(f"{GREY}HOST{RESET} {GREEN}[POINTED]{RESET}   {GREY}PANEL{RESET} {CYAN}https://{domain()}:2087/panel-x/{RESET}")
+    lines.append("")
+    lines.append(section("USERS", PURPLE, bg(192, 132, 252)))
+    lines.append(
+        f"{PURPLE}{BOLD}SSH {len(ssh)}{RESET}   {CYAN}VLESS {proto_counts['vless']}{RESET}   "
+        f"{TEAL}VMESS {proto_counts['vmess']}{RESET}   {PINK}TROJAN {proto_counts['trojan']}{RESET}   "
+        f"{YELLOW}SS {proto_counts['shadowsocks']}{RESET}"
+    )
+    lines.append(
+        f"{ORANGE}{BOLD}TOTAL {len(ssh) + len(xray)}{RESET}  {GREEN}ONLINE SSH {sum(sessions.values())}{RESET}  "
+        f"{RED}EXPIRED {expired}{RESET}  {GREY}XRAY TRAFFIC{RESET} {WHITE}{fmt_bytes(total_traffic)}{RESET}"
+    )
+    lines.append("")
+    lines.append(section("PROTOCOLS · CREATE", CYAN, bg(34, 211, 238), 6))
+    lines.append(f"{option('01', 'SSH VIP', bg(34, 211, 238))} {option('04', 'TROJAN', bg(34, 211, 238))}")
+    lines.append(f"{option('02', 'VLESS', bg(34, 211, 238))} {option('05', 'SHADOWSOCKS', bg(34, 211, 238))}")
+    lines.append(f"{option('03', 'VMESS', bg(34, 211, 238))} {option('21', 'TRIAL 1 DAY', bg(250, 204, 21))}")
+    lines.append("")
+    lines.append(section("ACCOUNTS", PURPLE, bg(192, 132, 252), 6))
+    lines.append(f"{option('06', 'LIST ACCOUNTS', bg(192, 132, 252))} {option('09', 'RENEW / EDIT', bg(192, 132, 252))}")
+    lines.append(f"{option('07', 'ACCOUNT INFO / LINK', bg(192, 132, 252))} {option('10', 'DELETE ACCOUNT', bg(192, 132, 252))}")
+    lines.append(f"{option('08', 'ONLINE USERS', bg(192, 132, 252))} {option('11', 'XRAY TRAFFIC', bg(192, 132, 252))}")
+    lines.append("")
+    lines.append(section("SERVER TOOLS", ORANGE, bg(251, 146, 60), 6))
+    lines.append(f"{option('12', 'STATUS / SERVICES', bg(251, 146, 60))} {option('15', 'LIVE ERROR TEST', bg(251, 146, 60))}")
+    lines.append(f"{option('13', 'CLEAN RAM CACHE', bg(251, 146, 60))} {option('16', 'PACKET TEST', bg(251, 146, 60))}")
+    lines.append(f"{option('14', 'SERVER INFO', bg(251, 146, 60))} {option('17', 'BACKUP ACCOUNTS', bg(251, 146, 60))}")
+    lines.append("")
+    lines.append(section("SETTINGS", CYAN, bg(96, 165, 250), 4))
+    lines.append(f"{option('18', 'DOMAIN / SSL', bg(96, 165, 250))} {option('20', 'PANEL / ABOUT', bg(96, 165, 250))}")
+    lines.append(f"{option('19', 'SSH BANNER / PORTS', bg(96, 165, 250))} {option('00', 'EXIT', bg(74, 222, 128))}")
+    lines.append("")
+    lines.append(f"{GREY}Telegram{RESET} {CYAN}https://t.me/xrida010001{RESET}")
+    return "\n".join(lines)
+
+def clear():
+    sys.stdout.write("\033[2J\033[H")
+
+def pause():
+    try:
+        input(f"\n{chip('ENTER', bg(74, 222, 128))} {GREY}back to REDOOX panel...{RESET}")
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+def ask(prompt, default=""):
+    suffix = f" {GREY}[{default}]{RESET}" if default else ""
+    try:
+        val = input(f"{chip('>', bg(34, 211, 238))} {WHITE}{prompt}{RESET}{suffix} {CYAN}:{RESET} ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    return val or default
+
+def pill(text, color_bg):
+    return chip(text, color_bg)
+
+def field(label, value, color=WHITE):
+    return f"  {GREY}{label:<14}{RESET} {color}{value}{RESET}"
+
+def card(title_text, color, color_bg):
+    print(section(title_text, color, color_bg))
+
+def page(title_text, subtitle=""):
+    clear()
+    print(" " + gradient_text("██████  ███████ ██████   █████   █████  ██   ██"))
+    print(f"{PINK}{BOLD}REDOOX{RESET} {GREY}· PREMIUM VPS PANEL · VIP EDITION{RESET}   {chip('● ACTIVE', bg(22, 163, 74))}")
+    print()
+    print(section(title_text, CYAN, bg(34, 211, 238)))
+    if subtitle:
+        print(f"{GREY}{subtitle}{RESET}")
+    print()
+
+def table_head(cols):
+    print("  " + "".join(f"{CYAN}{BOLD}{name:<{width}}{RESET}" for name, width in cols))
+    print(f"  {fg(51, 65, 85)}{'─' * (WIDTH - 4)}{RESET}")
+
+def wrap_text(text, width=72):
+    return [text[i:i + width] for i in range(0, len(text), width)] or [""]
+
+def ask_days(default=30):
+    val = ask("Days", str(default))
+    try:
+        days = int(val)
+    except Exception:
+        return None
+    return days if 1 <= days <= 3650 else None
+
+def title(text, subtitle=""):
+    page(text, subtitle)
+
+def ok(text):
+    print(f"\n{chip('✓ SUCCESS', bg(74, 222, 128))} {GREEN}{BOLD}{text}{RESET}")
+
+def err(text):
+    print(f"\n{chip('✗ ERROR', bg(248, 113, 113))} {RED}{BOLD}{text}{RESET}")
+
+def ssh_create(user, password, days):
+    if not USER_RE.match(user):
+        return "Invalid username: 3-16 chars, letters/digits/_/-"
+    if len(password) < 4:
+        return "Password too short, min 4"
+    if run(["id", user]).returncode == 0:
+        return "User already exists"
+    r = run(["useradd", "-s", "/bin/false", user])
+    if r.returncode != 0:
+        return "useradd failed: " + r.stderr.strip()
+    r = run(["chpasswd"], inp=f"{user}:{password}\n")
+    if r.returncode != 0:
+        run(["userdel", user])
+        return "chpasswd failed"
+    exp = days_to_date(days)
+    run(["chage", "-E", exp, user])
+    bd = load_json(BOT_DATA)
+    bd.setdefault("ssh_owners", {})[user] = "terminal"
+    bd.setdefault("ssh_time_users", {})[user] = exp
+    bd.setdefault("ssh_banner_titles", {})[user] = "UNLIMITED INTERNET"
+    save_json_atomic(BOT_DATA, bd)
+    return None
+
+def create_ssh(days_default=30):
+    title("01 · CREATE SSH VIP", "New SSH account on the same Eclipse state — existing accounts are not touched.")
+    card("SERVER", CYAN, bg(34, 211, 238))
+    print(field("DOMAIN", domain(), CYAN))
+    print(field("IP", SERVER_IP))
+    print(field("PORTS", "SSH 22 · Dropbear 143 · SSL 443 · WS 80/8080"))
+    print()
+    card("NEW ACCOUNT", PURPLE, bg(192, 132, 252))
+    user = ask("Username")
+    password = ask("Password", secrets.token_hex(4))
+    days = ask_days(days_default)
+    if days is None:
+        err("Invalid days")
+        return pause()
+    e = ssh_create(user, password, days)
+    if e:
+        err(e)
+    else:
+        ok("SSH account created")
+        print()
+        card("ACCOUNT DETAILS", GREEN, bg(74, 222, 128))
+        print(field("HOST", domain(), CYAN))
+        print(field("IP", SERVER_IP))
+        print(field("USERNAME", user, YELLOW))
+        print(field("PASSWORD", password, YELLOW))
+        print(field("EXPIRE", days_to_date(days), GREEN))
+        print(field("SSH / SSL", "22 / 143 · 443"))
+        print(field("WEBSOCKET", "80 / 8080"))
+    pause()
+
+def xray_link(proto, cred, alias):
+    d = domain()
+    if proto == "trojan":
+        return f"trojan://{cred}@{d}:443?security=tls&sni={d}&type=ws&host={d}&path=%2Ftrojan-ws#{quote(alias)}"
+    if proto == "vless":
+        return f"vless://{cred}@{d}:443?encryption=none&security=tls&sni={d}&type=ws&host={d}&path=%2Fvless#{quote(alias)}"
+    if proto == "vmess":
+        obj = {"v": "2", "ps": alias, "add": d, "port": "443", "id": cred, "aid": "0",
+               "net": "ws", "type": "none", "host": d, "path": "/vmess", "tls": "tls", "sni": d}
+        return "vmess://" + base64.b64encode(json.dumps(obj).encode()).decode()
+    if proto == "shadowsocks":
+        raw = base64.b64encode(f"aes-256-gcm:{cred}".encode()).decode()
+        plugin = quote(f"v2ray-plugin;mode=websocket;host={d};path=/ss-ws;tls", safe="")
+        return f"ss://{raw}@{d}:443?plugin={plugin}#{quote(alias)}"
+    return ""
+
+def apply_xray(cfg):
+    save_json_atomic(XRAY_CFG, cfg)
+    t = run([XRAY_BIN, "run", "-test", "-config", XRAY_CFG], timeout=30)
+    if t.returncode != 0:
+        backups = sorted([p for p in os.listdir(os.path.dirname(XRAY_CFG)) if p.startswith("config.json.redooxbak-")])
+        if backups:
+            shutil.copy2(os.path.join(os.path.dirname(XRAY_CFG), backups[-1]), XRAY_CFG)
+        return "Xray config test failed, change rolled back"
+    r = run(["systemctl", "restart", "xray.service"], timeout=60)
+    if r.returncode != 0:
+        return "Xray restart failed: " + r.stderr.strip()
+    return None
+
+def xray_create(proto, alias, days):
+    if proto not in XRAY_PROTOS:
+        return "Unknown protocol", None
+    if not ALIAS_RE.match(alias):
+        return "Invalid alias", None
+    port, path, label = XRAY_PROTOS[proto]
+    cfg = load_json(XRAY_CFG)
+    inbound = None
+    for ib in cfg.get("inbounds", []):
+        if ib.get("port") == port:
+            inbound = ib
+            break
+    if inbound is None:
+        return "Inbound not found", None
+    clients = inbound.setdefault("settings", {}).setdefault("clients", [])
+    if any(c.get("email") == alias for c in clients):
+        return "Alias already exists for this protocol", None
+    if proto == "trojan":
+        cred = secrets.token_hex(12)
+        client = {"email": alias, "level": 0, "password": cred}
+    elif proto == "vless":
+        cred = str(uuid.uuid4())
+        client = {"id": cred, "email": alias, "level": 0, "flow": ""}
+    elif proto == "vmess":
+        cred = str(uuid.uuid4())
+        client = {"id": cred, "email": alias, "level": 0, "alterId": 0}
+    else:
+        cred = secrets.token_hex(12)
+        client = {"email": alias, "password": cred, "level": 0}
+    clients.append(client)
+    e = apply_xray(cfg)
+    if e:
+        return e, None
+    bd = load_json(BOT_DATA)
+    bd.setdefault("xray_users", {})[cred] = {
+        "alias": alias, "expire": days_to_date(days), "owner": "terminal",
+        "handle": "", "protocol": proto,
+    }
+    save_json_atomic(BOT_DATA, bd)
+    return None, cred
+
+def create_xray(proto, days_default=30):
+    label = XRAY_PROTOS[proto][2]
+    port, path, _ = XRAY_PROTOS[proto]
+    title(f"CREATE {label}", "New Xray account on the same Eclipse state — existing accounts are not touched.")
+    card("SERVER", CYAN, bg(34, 211, 238))
+    print(field("DOMAIN", domain(), CYAN))
+    print(field("PROTOCOL", f"{label} · WS + TLS · 443"))
+    print(field("PATH", path))
+    print(field("INBOUND", f"127.0.0.1:{port}"))
+    print()
+    card("NEW ACCOUNT", PURPLE, bg(192, 132, 252))
+    alias = ask("Alias / username")
+    days = ask_days(days_default)
+    if days is None:
+        err("Invalid days")
+        return pause()
+    e, cred = xray_create(proto, alias, days)
+    if e:
+        err(e)
+    else:
+        ok(f"{label} account created")
+        print()
+        card("ACCOUNT DETAILS", GREEN, bg(74, 222, 128))
+        print(field("ALIAS", alias, YELLOW))
+        print(field("PROTOCOL", label, CYAN))
+        print(field("EXPIRE", days_to_date(days), GREEN))
+        print()
+        card("CONFIG LINK", PINK, bg(244, 114, 182))
+        for part in wrap_text(xray_link(proto, cred, alias)):
+            print(f"  {CYAN}{part}{RESET}")
+    pause()
+
+def trial():
+    title("21 · TRIAL 1 DAY", "Choose the trial protocol — account expires after 1 day.")
+    card("PROTOCOLS", YELLOW, bg(250, 204, 21))
+    print(f"{option('1', 'SSH VIP', bg(34, 211, 238))} {option('3', 'VMESS', bg(34, 211, 238))}")
+    print(f"{option('2', 'VLESS', bg(34, 211, 238))} {option('4', 'TROJAN', bg(34, 211, 238))}")
+    print()
+    choice = ask("Select")
+    if choice == "1":
+        create_ssh(1)
+    elif choice in ("2", "3", "4"):
+        create_xray({"2": "vless", "3": "vmess", "4": "trojan"}[choice], 1)
+    else:
+        pause()
+
+def expiry_text(exp):
+    left = days_left(exp)
+    if left is None:
+        return str(exp)
+    if left < 0:
+        return f"{RED}{exp} expired{RESET}"
+    if left <= 7:
+        return f"{YELLOW}{exp} ({left}d left){RESET}"
+    return f"{GREEN}{exp} ({left}d){RESET}"
+
+def left_pill(exp):
+    left = days_left(exp)
+    if left is None:
+        return pill("?", bg(100, 116, 139))
+    if left < 0:
+        return pill("EXPIRED", bg(248, 113, 113))
+    if left <= 7:
+        return pill(f"{left}D LEFT", bg(250, 204, 21))
+    return pill(f"{left}D", bg(74, 222, 128))
+
+def list_accounts():
+    ssh = ssh_accounts()
+    xray = xray_accounts()
+    title("06 · LIST ACCOUNTS", f"Total {len(ssh) + len(xray)} accounts · SSH {len(ssh)} · Xray {len(xray)}")
+    card("SSH ACCOUNTS", PURPLE, bg(192, 132, 252))
+    table_head([("USERNAME", 20), ("EXPIRE", 16), ("LEFT", 14), ("STATUS", 14)])
+    for a in ssh:
+        print(f"  {WHITE}{a['user']:<20}{RESET}{GREY}{str(a['expire']):<16}{RESET}{left_pill(a['expire']):<23} {GREY}{a['status']}{RESET}")
+    if not ssh:
+        print(f"  {GREY}No SSH accounts{RESET}")
+    print()
+    card("XRAY ACCOUNTS", CYAN, bg(34, 211, 238))
+    table_head([("ALIAS", 20), ("PROTOCOL", 16), ("EXPIRE", 16), ("LEFT", 14)])
+    for a in xray:
+        print(f"  {WHITE}{a['alias']:<20}{RESET}{CYAN}{a['protocol'].upper():<16}{RESET}{GREY}{str(a['expire']):<16}{RESET}{left_pill(a['expire'])}")
+    if not xray:
+        print(f"  {GREY}No Xray accounts{RESET}")
+    pause()
+
+def account_info():
+    title("07 · ACCOUNT INFO / LINK", "Type an SSH username or an Xray alias.")
+    card("SEARCH", PURPLE, bg(192, 132, 252))
+    name = ask("Username or alias")
+    found = False
+    for a in ssh_accounts():
+        if a["user"].lower() == name.lower():
+            found = True
+            print()
+            card("SSH ACCOUNT", PURPLE, bg(192, 132, 252))
+            print(field("TYPE", "SSH VIP", CYAN))
+            print(field("HOST", domain(), CYAN))
+            print(field("IP", SERVER_IP))
+            print(field("USERNAME", a["user"], YELLOW))
+            print(field("EXPIRE", expiry_text(a["expire"])))
+            print(field("STATUS", a["status"]))
+            print(field("PORTS", "SSH 22 · Dropbear 143 · SSL 443 · WS 80/8080"))
+    for a in xray_accounts():
+        if a["alias"].lower() == name.lower():
+            found = True
+            print()
+            card("XRAY ACCOUNT", CYAN, bg(34, 211, 238))
+            print(field("TYPE", a["protocol"].upper(), CYAN))
+            print(field("HOST", domain(), CYAN))
+            print(field("ALIAS", a["alias"], YELLOW))
+            print(field("EXPIRE", expiry_text(a["expire"])))
+            print()
+            card("CONFIG LINK", PINK, bg(244, 114, 182))
+            for part in wrap_text(xray_link(a["protocol"], a["cred"], a["alias"])):
+                print(f"  {CYAN}{part}{RESET}")
+    if not found:
+        err("Account not found")
+    pause()
+
+def online_users():
+    sessions = active_ssh_sessions()
+    stats = xray_stats()
+    title("08 · ONLINE USERS", f"SSH sessions now: {sum(sessions.values())} · Xray users with traffic: {len(stats)}")
+    card("SSH SESSIONS", GREEN, bg(74, 222, 128))
+    table_head([("USERNAME", 24), ("SESSIONS", 16), ("STATUS", 16)])
+    if sessions:
+        for user, count in sorted(sessions.items()):
+            print(f"  {WHITE}{user:<24}{RESET}{YELLOW}{count:<16}{RESET}{pill('ONLINE', bg(74, 222, 128))}")
+    else:
+        print(f"  {GREY}No active SSH sessions right now{RESET}")
+    print()
+    card("XRAY ACTIVITY", CYAN, bg(34, 211, 238))
+    table_head([("ALIAS", 24), ("TRAFFIC", 20), ("STATUS", 16)])
+    if stats:
+        for alias, v in sorted(stats.items()):
+            print(f"  {WHITE}{alias:<24}{RESET}{CYAN}{fmt_bytes(v['up'] + v['down']):<20}{RESET}{pill('ACTIVE', bg(34, 211, 238))}")
+    else:
+        print(f"  {GREY}No Xray traffic counters yet{RESET}")
+    pause()
+
+def traffic():
+    stats = xray_stats()
+    total = sum(v["up"] + v["down"] for v in stats.values())
+    title("11 · XRAY TRAFFIC", f"Total since Xray core start: {fmt_bytes(total)}")
+    card("USERS BY TRAFFIC", CYAN, bg(34, 211, 238))
+    if not stats:
+        print(f"  {GREY}No traffic counters yet{RESET}")
+    top = max([v["up"] + v["down"] for v in stats.values()] or [1])
+    for alias, v in sorted(stats.items(), key=lambda x: -(x[1]["up"] + x[1]["down"])):
+        used = v["up"] + v["down"]
+        print(f"  {WHITE}{alias:<18}{RESET} {bar(100 * used / top, 16)} {BOLD}{fmt_bytes(used)}{RESET}")
+        print(f"  {'':<18} {GREEN}↑ {fmt_bytes(v['up'])}{RESET}   {CYAN}↓ {fmt_bytes(v['down'])}{RESET}")
+    pause()
+
+def renew_edit():
+    title("09 · RENEW / EDIT", "Renew SSH or Xray, or change an SSH password.")
+    card("SEARCH", PURPLE, bg(192, 132, 252))
+    name = ask("Username or alias")
+    bd = load_json(BOT_DATA)
+    ssh_names = {u.lower(): u for u in (bd.get("ssh_owners", {}) or {})}
+    if name.lower() in ssh_names:
+        user = ssh_names[name.lower()]
+        print()
+        card("SSH ACCOUNT", PURPLE, bg(192, 132, 252))
+        print(field("USERNAME", user, YELLOW))
+        print(field("EXPIRE", expiry_text(bd.get("ssh_time_users", {}).get(user, "-"))))
+        print()
+        card("ACTION", CYAN, bg(34, 211, 238))
+        print(f"{option('1', 'RENEW DAYS', bg(192, 132, 252))} {option('2', 'CHANGE PASSWORD', bg(192, 132, 252))}")
+        print()
+        choice = ask("Select")
+        if choice == "1":
+            days = ask_days(30)
+            if days is None:
+                err("Invalid days")
+            else:
+                cur = bd.get("ssh_time_users", {}).get(user)
+                try:
+                    base = date.fromisoformat(cur) if cur else date.today()
+                except Exception:
+                    base = date.today()
+                if base < date.today():
+                    base = date.today()
+                exp = (base + timedelta(days=days)).isoformat()
+                run(["chage", "-E", exp, user])
+                bd.setdefault("ssh_time_users", {})[user] = exp
+                save_json_atomic(BOT_DATA, bd)
+                ok(f"{user} renewed until {exp}")
+        elif choice == "2":
+            password = ask("New password")
+            if len(password) < 4:
+                err("Password too short")
+            else:
+                r = run(["chpasswd"], inp=f"{user}:{password}\n")
+                ok("Password changed") if r.returncode == 0 else err("chpasswd failed")
+        return pause()
+    for cred, meta in (bd.get("xray_users", {}) or {}).items():
+        if isinstance(meta, dict) and meta.get("alias", "").lower() == name.lower():
+            print()
+            card("XRAY ACCOUNT", CYAN, bg(34, 211, 238))
+            print(field("ALIAS", meta.get("alias"), YELLOW))
+            print(field("PROTOCOL", str(meta.get("protocol", "")).upper(), CYAN))
+            print(field("EXPIRE", expiry_text(meta.get("expire", "-"))))
+            print()
+            days = ask_days(30)
+            if days is None:
+                err("Invalid days")
+            else:
+                cur = meta.get("expire")
+                try:
+                    base = date.fromisoformat(cur) if cur else date.today()
+                except Exception:
+                    base = date.today()
+                if base < date.today():
+                    base = date.today()
+                exp = (base + timedelta(days=days)).isoformat()
+                meta["expire"] = exp
+                save_json_atomic(BOT_DATA, bd)
+                ok(f"{meta.get('alias')} renewed until {exp}")
+            return pause()
+    err("Account not found")
+    pause()
+
+def delete_account():
+    title("10 · DELETE ACCOUNT", "Only the one account you confirm by exact name will be deleted.")
+    card("⚠ WARNING", RED, bg(248, 113, 113))
+    print(f"  {YELLOW}Nothing is deleted until you type the exact username / alias.{RESET}")
+    print()
+    card("SEARCH", PURPLE, bg(192, 132, 252))
+    name = ask("Username or alias")
+    bd = load_json(BOT_DATA)
+    ssh_names = {u.lower(): u for u in (bd.get("ssh_owners", {}) or {})}
+    if name.lower() in ssh_names:
+        user = ssh_names[name.lower()]
+        confirm = ask(f"Type {user} to delete SSH account")
+        if confirm != user:
+            err("Cancelled, nothing deleted")
+            return pause()
+        run(["userdel", user])
+        bd = load_json(BOT_DATA)
+        for key in ("ssh_owners", "ssh_time_users", "ssh_banner_titles"):
+            (bd.get(key, {}) or {}).pop(user, None)
+        save_json_atomic(BOT_DATA, bd)
+        ok(f"SSH account {user} deleted")
+        return pause()
+    for cred, meta in list((bd.get("xray_users", {}) or {}).items()):
+        if isinstance(meta, dict) and meta.get("alias", "").lower() == name.lower():
+            alias = meta.get("alias")
+            confirm = ask(f"Type {alias} to delete {meta.get('protocol')} account")
+            if confirm != alias:
+                err("Cancelled, nothing deleted")
+                return pause()
+            proto = meta.get("protocol")
+            if proto in XRAY_PROTOS:
+                port = XRAY_PROTOS[proto][0]
+                cfg = load_json(XRAY_CFG)
+                for ib in cfg.get("inbounds", []):
+                    if ib.get("port") == port:
+                        clients = ib.get("settings", {}).get("clients", [])
+                        ib["settings"]["clients"] = [
+                            c for c in clients if c.get("password") != cred and c.get("id") != cred
+                        ]
+                e = apply_xray(cfg)
+                if e:
+                    err(e)
+                    return pause()
+            bd = load_json(BOT_DATA)
+            (bd.get("xray_users", {}) or {}).pop(cred, None)
+            save_json_atomic(BOT_DATA, bd)
+            ok(f"{proto} account {alias} deleted")
+            return pause()
+    err("Account not found")
+    pause()
+
+def status():
+    states = [(name, label, service_active(name)) for name, label in SERVICES]
+    active = sum(1 for _, _, ok_svc in states if ok_svc)
+    title("12 · STATUS / SERVICES", f"{active}/{len(states)} services active")
+    card("SERVICES", GREEN, bg(74, 222, 128))
+    table_head([("SERVICE", 20), ("UNIT", 24), ("STATUS", 16)])
+    for name, label, ok_svc in states:
+        state = pill("● ACTIVE", bg(74, 222, 128)) if ok_svc else pill("● INACTIVE", bg(248, 113, 113))
+        print(f"  {WHITE}{label:<20}{RESET}{GREY}{name:<24}{RESET}{state}")
+    pause()
+
+def clean_ram():
+    title("13 · CLEAN RAM CACHE", "Cache only — no account and no service is touched.")
+    before_used, mem_total, before_pct = mem_info()
+    card("BEFORE", ORANGE, bg(251, 146, 60))
+    print(f"  {GREY}RAM{RESET}  {bar(before_pct)} {WHITE}{before_pct:.0f}%{RESET} {GREY}{fmt_bytes(before_used)} / {fmt_bytes(mem_total)}{RESET}")
+    run(["sync"], timeout=30)
+    try:
+        with open("/proc/sys/vm/drop_caches", "w") as f:
+            f.write("3\n")
+        ok("RAM cache cleaned")
+    except Exception as e:
+        err(str(e))
+    mem_used, mem_total, mem_pct = mem_info()
+    print()
+    card("AFTER", GREEN, bg(74, 222, 128))
+    print(f"  {GREY}RAM{RESET}  {bar(mem_pct)} {WHITE}{mem_pct:.0f}%{RESET} {GREY}{fmt_bytes(mem_used)} / {fmt_bytes(mem_total)}{RESET}")
+    pause()
+
+def server_info():
+    cpu = cpu_pct()
+    mem_used, mem_total, mem_pct = mem_info()
+    disk_used, disk_total, disk_pct = disk_info()
+    ssh = ssh_accounts()
+    xray = xray_accounts()
+    title("14 · SERVER INFO", f"{LOCATION} · {domain()} · {SERVER_IP}")
+    card("SERVER", CYAN, bg(34, 211, 238))
+    print(field("DOMAIN", domain(), CYAN))
+    print(field("IP", SERVER_IP))
+    print(field("LOCATION", LOCATION))
+    print(field("OS", os_text()))
+    print(field("UPTIME", uptime_text(), GREEN))
+    print(field("KERNEL", run(["uname", "-r"]).stdout.strip()))
+    print(field("HOSTNAME", socket.gethostname()))
+    print()
+    card("RESOURCES", GREEN, bg(74, 222, 128))
+    print(f"  {GREY}CPU{RESET}   {bar(cpu)} {WHITE}{cpu}%{RESET}")
+    print(f"  {GREY}RAM{RESET}   {bar(mem_pct)} {WHITE}{mem_pct:.0f}%{RESET} {GREY}{fmt_bytes(mem_used)} / {fmt_bytes(mem_total)}{RESET}")
+    print(f"  {GREY}DISK{RESET}  {bar(disk_pct)} {WHITE}{disk_pct:.0f}%{RESET} {GREY}{fmt_bytes(disk_used)} / {fmt_bytes(disk_total)}{RESET}")
+    print()
+    card("ACCOUNTS", PURPLE, bg(192, 132, 252))
+    print(field("SSH", str(len(ssh)), YELLOW))
+    print(field("XRAY", str(len(xray)), YELLOW))
+    print(field("TOTAL", str(len(ssh) + len(xray)), GREEN))
+    print(field("WEB PANEL", f"https://{domain()}:2087/panel-x/", CYAN))
+    pause()
+
+def live_test():
+    checks = [
+        ("SSH", "127.0.0.1", 22), ("Dropbear", "127.0.0.1", 143),
+        ("HAProxy HTTPS", "127.0.0.1", 443), ("HAProxy HTTP", "127.0.0.1", 80),
+        ("SSH-WS", "127.0.0.1", 10015), ("Xray VMess", "127.0.0.1", 10002),
+        ("Xray VLESS", "127.0.0.1", 10012), ("Xray Trojan", "127.0.0.1", 10013),
+        ("Web Panel", "127.0.0.1", 3001), ("ProxyDT", "127.0.0.1", 8081),
+    ]
+    results = []
+    for label, host, port in checks:
+        s = socket.socket()
+        s.settimeout(2)
+        try:
+            s.connect((host, port))
+            results.append((label, port, True))
+        except Exception:
+            results.append((label, port, False))
+        finally:
+            s.close()
+    opened = sum(1 for _, _, ok_port in results if ok_port)
+    title("15 · LIVE ERROR TEST", f"{opened}/{len(results)} ports open")
+    card("PORTS", ORANGE, bg(251, 146, 60))
+    table_head([("SERVICE", 24), ("PORT", 16), ("STATUS", 16)])
+    for label, port, ok_port in results:
+        state = pill("● OPEN", bg(74, 222, 128)) if ok_port else pill("● CLOSED", bg(248, 113, 113))
+        print(f"  {WHITE}{label:<24}{RESET}{GREY}{str(port):<16}{RESET}{state}")
+    if opened == len(results):
+        ok("All checked ports are open")
+    else:
+        err(f"{len(results) - opened} port(s) closed")
+    pause()
+
+def packet_test():
+    title("16 · PACKET TEST", "Ping 1.1.1.1 · 5 packets")
+    card("PING", ORANGE, bg(251, 146, 60))
+    r = run(["ping", "-c", "5", "-W", "2", "1.1.1.1"], timeout=20)
+    out = (r.stdout or r.stderr).strip()
+    for line in out.splitlines():
+        if "bytes from" in line:
+            print(f"  {GREEN}●{RESET} {WHITE}{line}{RESET}")
+        elif "packets transmitted" in line:
+            print()
+            card("RESULT", GREEN, bg(74, 222, 128))
+            print(f"  {WHITE}{line}{RESET}")
+        elif "rtt" in line or "round-trip" in line:
+            print(f"  {CYAN}{line}{RESET}")
+        elif line.strip():
+            print(f"  {GREY}{line}{RESET}")
+    pause()
+
+def backup_accounts():
+    title("17 · BACKUP ACCOUNTS", "Copy of account state — accounts are not changed.")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = f"/root/redoox-backups/{stamp}"
+    os.makedirs(dest, exist_ok=True)
+    saved = []
+    for src in (BOT_DATA, XRAY_CFG, "/etc/passwd", "/etc/group"):
+        try:
+            shutil.copy2(src, os.path.join(dest, os.path.basename(src)))
+            saved.append(os.path.basename(src))
+        except Exception:
+            pass
+    try:
+        shutil.copy2("/etc/shadow", os.path.join(dest, "shadow"))
+        os.chmod(os.path.join(dest, "shadow"), 0o600)
+        saved.append("shadow")
+    except Exception:
+        pass
+    card("BACKUP", GREEN, bg(74, 222, 128))
+    print(field("PATH", dest, CYAN))
+    print(field("FILES", ", ".join(saved)))
+    print(field("SSH", str(len(ssh_accounts())), YELLOW))
+    print(field("XRAY", str(len(xray_accounts())), YELLOW))
+    ok("Backup saved, accounts were not changed")
+    pause()
+
+def domain_ssl():
+    d = domain()
+    title("18 · DOMAIN / SSL", f"{d} · {SERVER_IP}")
+    card("DOMAIN", CYAN, bg(96, 165, 250))
+    print(field("DOMAIN", d, CYAN))
+    print(field("IP", SERVER_IP))
+    print(field("HOST", "POINTED", GREEN))
+    print(field("WEB PANEL", f"https://{d}:2087/panel-x/", CYAN))
+    print()
+    card("SSL CERTIFICATE", GREEN, bg(74, 222, 128))
+    cert = f"/etc/letsencrypt/live/{d}/fullchain.pem"
+    if os.path.exists(cert):
+        r = run(["openssl", "x509", "-in", cert, "-noout", "-enddate", "-startdate", "-subject"])
+        for line in r.stdout.strip().splitlines():
+            key, _, value = line.partition("=")
+            print(field(key.upper(), value.strip()))
+        print(field("STATUS", pill("● VALID FILE", bg(74, 222, 128))))
+    else:
+        print(f"  {YELLOW}No Let's Encrypt cert file found for this domain{RESET}")
+    pause()
+
+def banner_ports():
+    title("19 · SSH BANNER / PORTS", f"{domain()} · {SERVER_IP}")
+    card("PORTS", CYAN, bg(96, 165, 250))
+    table_head([("SERVICE", 24), ("PORT", 20), ("TYPE", 16)])
+    ports = [
+        ("SSH", "22", "TCP"), ("Dropbear", "143", "TCP"),
+        ("SSL Tunnel", "443", "TLS"), ("SSH WebSocket", "80 / 8080", "WS"),
+        ("SSH-WS internal", "10015", "WS"), ("OpenVPN", "1194 / 992", "TCP/UDP"),
+        ("UDP Custom", "2100", "UDP"), ("BadVPN", "7300", "UDP"),
+        ("ProxyDT", "8081", "TCP"), ("Web Panel", "2087", "HTTPS"),
+    ]
+    for label, port, kind in ports:
+        print(f"  {WHITE}{label:<24}{RESET}{YELLOW}{port:<20}{RESET}{GREY}{kind}{RESET}")
+    banner_dir = "/etc/ssh_banners"
+    print()
+    card("PER-USER BANNERS", PURPLE, bg(192, 132, 252))
+    if os.path.isdir(banner_dir) and os.listdir(banner_dir):
+        for name in sorted(os.listdir(banner_dir)):
+            print(f"  {GREEN}●{RESET} {CYAN}{name}{RESET}")
+    else:
+        print(f"  {GREY}No per-user banners{RESET}")
+    pause()
+
+def about_panel():
+    title("20 · PANEL / ABOUT", "REDOOX Premium VPS Panel · VIP Edition")
+    card("PANEL", PINK, bg(244, 114, 182))
+    print(field("NAME", "REDOOX", PINK))
+    print(field("EDITION", "PREMIUM VPS PANEL · VIP", PURPLE))
+    print(field("SERVER", f"{LOCATION} · {SERVER_IP}"))
+    print(field("DOMAIN", domain(), CYAN))
+    print(field("ENGINE", "Eclipse Tunnel state"))
+    print(field("ACCOUNTS", f"SSH {len(ssh_accounts())} · Xray {len(xray_accounts())}", YELLOW))
+    print()
+    card("FEATURES", CYAN, bg(34, 211, 238))
+    features = [
+        "Create SSH / VLESS / VMess / Trojan / Shadowsocks",
+        "Trial 1 day · List · Info / Link · Online · Traffic",
+        "Renew / Edit · Delete with exact-name confirmation",
+        "Status · Clean RAM · Live test · Packet test · Backup",
+        "Domain / SSL · SSH banner / ports",
+    ]
+    for item in features:
+        print(f"  {GREEN}✓{RESET} {WHITE}{item}{RESET}")
+    print()
+    card("TELEGRAM", CYAN, bg(96, 165, 250))
+    print(f"  {CYAN}https://t.me/xrida010001{RESET}")
+    pause()
+
+def main():
+    if "--render" in sys.argv:
+        print(dashboard())
+        return 0
+    if "--check" in sys.argv:
+        print(f"ssh={len(ssh_accounts())} xray={len(xray_accounts())} domain={domain()}")
+        return 0
+    actions = {
+        "1": lambda: create_ssh(), "01": lambda: create_ssh(),
+        "2": lambda: create_xray("vless"), "02": lambda: create_xray("vless"),
+        "3": lambda: create_xray("vmess"), "03": lambda: create_xray("vmess"),
+        "4": lambda: create_xray("trojan"), "04": lambda: create_xray("trojan"),
+        "5": lambda: create_xray("shadowsocks"), "05": lambda: create_xray("shadowsocks"),
+        "6": list_accounts, "06": list_accounts,
+        "7": account_info, "07": account_info,
+        "8": online_users, "08": online_users,
+        "9": renew_edit, "09": renew_edit,
+        "10": delete_account,
+        "11": traffic,
+        "12": status,
+        "13": clean_ram,
+        "14": server_info,
+        "15": live_test,
+        "16": packet_test,
+        "17": backup_accounts,
+        "18": domain_ssl,
+        "19": banner_ports,
+        "20": about_panel,
+        "21": trial,
+    }
+    while True:
+        clear()
+        print(dashboard())
+        try:
+            choice = input(f"\n{chip('>', bg(74, 222, 128))} {WHITE}Select option{RESET} {GREY}[ 1-21 ]{RESET} ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if choice in ("0", "00", "q", "exit"):
+            return 0
+        action = actions.get(choice)
+        if action:
+            try:
+                action()
+            except KeyboardInterrupt:
+                pause()
+        else:
+            err("Invalid option")
+            time.sleep(1)
+
+if __name__ == "__main__":
+    sys.exit(main())
