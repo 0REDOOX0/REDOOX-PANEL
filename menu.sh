@@ -16,7 +16,8 @@ fi
 
 clear
 echo -e "${CYAN}════════════════════════════════════════════${NC}"
-echo -e "${WHITE}  REDOOX PANEL · MAIN MENU${NC}"
+VER="$(cat /etc/redoox/commit 2>/dev/null | cut -c1-7)"
+echo -e "${WHITE}  REDOOX PANEL · MAIN MENU ${VER}${NC}"
 echo -e "${CYAN}════════════════════════════════════════════${NC}"
 echo -e "${GREEN}[1]${NC} SSH Menu"
 echo -e "${GREEN}[2]${NC} VLESS Menu"
@@ -31,6 +32,7 @@ echo -e "${GREEN}[10]${NC} Backup"
 echo -e "${GREEN}[11]${NC} Restore"
 echo -e "${GREEN}[12]${NC} Running Services"
 echo -e "${GREEN}[13]${NC} Restart Services"
+echo -e "${GREEN}[14]${NC} Update (GitHub)"
 echo -e "${GREEN}[0]${NC} Exit"
 echo -e "${CYAN}════════════════════════════════════════════${NC}"
 read -p "Select: " opt
@@ -48,6 +50,7 @@ case $opt in
   11) restore.sh ;;
   12) running.sh ;;
   13) restart.sh ;;
+  14) update.sh ;;
   0) exit 0 ;;
   *) echo -e "${EROR} Invalid option" ;;
 esac

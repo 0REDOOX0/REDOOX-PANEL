@@ -340,7 +340,7 @@ fetch_file() {
   fi
 }
 
-for cmd in menu.sh menu-ssh.sh menu-vless.sh menu-vmess.sh menu-trojan.sh menu-ss.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh; do
+for cmd in update.sh menu.sh menu-ssh.sh menu-vless.sh menu-vmess.sh menu-trojan.sh menu-ss.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh; do
   fetch_file "$cmd" "/usr/bin/$cmd"
   chmod +x "/usr/bin/$cmd"
 done
@@ -460,6 +460,35 @@ Unit=redoox-ssh-usage.service
 [Install]
 WantedBy=timers.target
 EOF
+
+cat > /etc/systemd/system/redoox-update.service <<'EOF'
+[Unit]
+Description=REDOOX auto update from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/update.sh
+EOF
+
+cat > /etc/systemd/system/redoox-update.timer <<'EOF'
+[Unit]
+Description=REDOOX auto update every 6 hours
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+AccuracySec=1min
+Unit=redoox-update.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+mkdir -p /etc/redoox
+echo "001-v2-transports.sh" > /etc/redoox/applied-migrations
+curl -fsSL --max-time 30 https://api.github.com/repos/0REDOOX0/REDOOX-PANEL/commits/main | python3 -c "import json,sys; print(json.load(sys.stdin).get('sha',''))" > /etc/redoox/commit 2>/dev/null || true
 
 if [ ! -x /usr/local/bin/badvpn-udpgw ]; then
   rm -rf /tmp/badvpn-build
@@ -581,14 +610,14 @@ ufw allow 10015/tcp >/dev/null 2>&1 || true
 ufw --force enable >/dev/null 2>&1 || true
 
 systemctl daemon-reload
-systemctl enable xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn redoox-ssh-usage.timer >/dev/null 2>&1 || true
+systemctl enable xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn redoox-ssh-usage.timer redoox-update.timer >/dev/null 2>&1 || true
 systemctl enable openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 >/dev/null 2>&1 || true
 if [ -x /usr/local/bin/udp-custom ]; then
   systemctl enable udp-custom >/dev/null 2>&1 || true
 fi
 systemctl restart xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn || true
 systemctl restart openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 || true
-systemctl start redoox-ssh-usage.timer || true
+systemctl start redoox-ssh-usage.timer redoox-update.timer || true
 if [ -x /usr/local/bin/udp-custom ]; then
   systemctl restart udp-custom || true
 fi
@@ -597,6 +626,7 @@ echo ""
 echo "REDOOX PANEL INSTALLED"
 echo "Domain: $DOMAIN"
 echo "Menu: menu"
+echo "Auto update: every 6 hours from GitHub (update.sh)"
 echo "Web panel: https://$DOMAIN:2087/panel-x/"
 echo "Panel user: $PANEL_USER"
 echo "Panel password: $PANEL_PASS"

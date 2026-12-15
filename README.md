@@ -18,6 +18,10 @@ DOMAIN=example.com PANEL_PASS=yourpassword bash <(curl -fsSL https://raw.githubu
 
 Point the domain DNS A record to the server IP before installing.
 
+## Auto update
+
+The VPS updates itself from this repo every 6 hours (`redoox-update.timer`): new or changed scripts (menu, commands, web panel) are downloaded, syntax-checked and installed automatically, and any new file in `migrations/` is applied once (server config changes ship as migrations). Run `update.sh` any time to update immediately, or use menu option 14. Current version: `/etc/redoox/commit`, log: `/var/log/redoox-update.log`, backups: `/root/redoox-backups/update-*`.
+
 ## After install
 
 - Web panel: `https://YOUR-DOMAIN:2087/panel-x/`
