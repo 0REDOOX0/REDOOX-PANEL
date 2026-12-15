@@ -35,8 +35,8 @@ log() {
 
 LATEST="$(curl -fsSL --max-time 30 "$API/commits/$BRANCH" | python3 -c "import json,sys; print(json.load(sys.stdin).get('sha',''))" 2>/dev/null)"
 if [ -z "$LATEST" ]; then
-  log "${EROR} Cannot reach GitHub API"
-  exit 1
+  log "${INFO} GitHub API unreachable, using file-hash sync"
+  LATEST="hash-sync"
 fi
 CURRENT=""
 if [ -f "$STATE_DIR/commit" ]; then
@@ -57,11 +57,10 @@ cp "$LOCAL_BIN/ws-bridge.py" "$LOCAL_BIN/proxydt.py" "$BACKUP_DIR/" 2>/dev/null 
 
 WORK="$(mktemp -d)"
 TREE="$(curl -fsSL --max-time 30 "$API/git/trees/$BRANCH?recursive=1")"
-if [ -z "$TREE" ]; then
-  log "${EROR} Cannot fetch repo tree"
-  exit 1
-fi
-FILES="$(echo "$TREE" | python3 -c "
+FALLBACK_FILES="setup.sh update.sh menu.sh menu-ssh.sh menu-vless.sh menu-vmess.sh menu-trojan.sh menu-ss.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh panel.py ws-bridge.py proxydt.py"
+FALLBACK_MIGRATIONS="migrations/001-v2-transports.sh"
+if [ -n "$TREE" ]; then
+  FILES="$(echo "$TREE" | python3 -c "
 import json,sys
 tree=json.load(sys.stdin).get('tree',[])
 for item in tree:
@@ -69,6 +68,9 @@ for item in tree:
     if item.get('type')=='blob' and (p.endswith('.sh') or p in ('panel.py','ws-bridge.py','proxydt.py')):
         print(p)
 ")"
+else
+  FILES="$FALLBACK_FILES"
+fi
 
 CHANGED_PANEL=0
 CHANGED_BRIDGE=0
@@ -126,7 +128,8 @@ ln -sf "$BIN_DIR/menu.sh" "$BIN_DIR/menu" 2>/dev/null || true
 
 APPLIED_FILE="$STATE_DIR/applied-migrations"
 touch "$APPLIED_FILE"
-MIGRATIONS="$(echo "$TREE" | python3 -c "
+if [ -n "$TREE" ]; then
+  MIGRATIONS="$(echo "$TREE" | python3 -c "
 import json,sys
 tree=json.load(sys.stdin).get('tree',[])
 for item in tree:
@@ -134,6 +137,9 @@ for item in tree:
     if item.get('type')=='blob' and p.startswith('migrations/') and p.endswith('.sh'):
         print(p)
 " | sort)"
+else
+  MIGRATIONS="$FALLBACK_MIGRATIONS"
+fi
 for m in $MIGRATIONS; do
   name="$(basename "$m")"
   if grep -qx "$name" "$APPLIED_FILE"; then
@@ -168,7 +174,9 @@ if [ "$CHANGED_PROXY" = "1" ]; then
 fi
 
 if [ "$FAILED" = "0" ]; then
-  echo "$LATEST" > "$STATE_DIR/commit"
+  if [ "$LATEST" != "hash-sync" ]; then
+    echo "$LATEST" > "$STATE_DIR/commit"
+  fi
   log "${OKEY} REDOOX updated to ${LATEST:0:7} (backup: $BACKUP_DIR)"
   exit 0
 else
