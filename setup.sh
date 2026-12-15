@@ -378,6 +378,7 @@ EOF
 sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
 grep -q "^Banner" /etc/ssh/sshd_config || echo "Banner /etc/ssh_banners/banner.txt" >> /etc/ssh/sshd_config
+systemctl restart ssh.socket 2>/dev/null || true
 systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
 
 cat > /etc/systemd/system/dropbear_custom.service <<'EOF'
