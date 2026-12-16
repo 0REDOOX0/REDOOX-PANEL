@@ -173,7 +173,6 @@ for m in $MIGRATIONS; do
   else
     log "${EROR} Migration failed: $name (will retry next update)"
     FAILED=1
-    break
   fi
 done
 
