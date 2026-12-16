@@ -614,11 +614,22 @@ if [ ! -x /opt/psiphon/psiphond ]; then
   chmod +x /opt/psiphon/psiphond 2>/dev/null || true
 fi
 if [ -x /opt/psiphon/psiphond ] && [ ! -f /opt/psiphon/psiphond.config ]; then
-  (cd /opt/psiphon && ./psiphond -ipaddress "$SERVER_IP" -web 3000 -protocol SSH:3001 -protocol OSSH:3002 generate) || echo "WARNING: Psiphon config generation failed"
+  (cd /opt/psiphon && ./psiphond -ipaddress "$SERVER_IP" -web 3000 -protocol SSH:3001 -protocol OSSH:3002 -protocol FRONTED-MEEK-OSSH:8880 generate) || echo "WARNING: Psiphon config generation failed"
 fi
 if [ -f /opt/psiphon/server-entry.dat ]; then
-  cp /opt/psiphon/server-entry.dat /etc/redoox/psiphon-entry.txt
-  python3 -c "entry=open('/opt/psiphon/server-entry.dat').read().strip(); open('/etc/redoox/psiphon-httpcustom.txt','w').write('[splitPsiphon]'+entry+'OSSH')"
+  python3 - "$DOMAIN" << 'PYEOF'
+import json,sys
+domain=sys.argv[1]
+entry=open('/opt/psiphon/server-entry.dat').read().strip()
+raw=bytes.fromhex(entry).decode()
+i=raw.index('{')
+obj=json.loads(raw[i:raw.rindex('}')+1])
+obj['meekFrontingHosts']=[domain]
+obj['meekFrontingAddresses']=[domain]
+new_entry=(raw[:i]+json.dumps(obj,separators=(',',':'))).encode().hex()
+open('/etc/redoox/psiphon-entry.txt','w').write(new_entry)
+open('/etc/redoox/psiphon-httpcustom.txt','w').write('[splitPsiphon]'+new_entry+'FRONTED-MEEK-OSSH')
+PYEOF
   chmod 600 /opt/psiphon/psiphond.config
   cat > /etc/systemd/system/psiphon.service << 'EOF2'
 [Unit]
@@ -651,6 +662,7 @@ ufw allow 8081/tcp >/dev/null 2>&1 || true
 ufw allow 2052/tcp >/dev/null 2>&1 || true
 ufw allow 3001/tcp >/dev/null 2>&1 || true
 ufw allow 3002/tcp >/dev/null 2>&1 || true
+ufw allow 8880/tcp >/dev/null 2>&1 || true
 ufw allow 10015/tcp >/dev/null 2>&1 || true
 ufw --force enable >/dev/null 2>&1 || true
 

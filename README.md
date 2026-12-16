@@ -96,7 +96,8 @@ Each job is its own bash file in `/usr/bin` — run `menu` or call a file direct
 
 The panel installs a Psiphon server (official psiphond binary) for HTTP Custom:
 
-- SSH on port 3001, OSSH on port 3002
+- SSH on port 3001, OSSH on port 3002, FRONTED-MEEK-OSSH on port 8880 (HTTP Custom Psiphon mode)
+- Meek fronting uses the panel domain: add its DNS A record proxied (orange cloud) with Cloudflare SSL mode Flexible so Cloudflare forwards HTTPS to the meek listener on 8880
 - Server entry: `/etc/redoox/psiphon-entry.txt`
 - HTTP Custom psiphon2 string: `/etc/redoox/psiphon-httpcustom.txt`
 - Menu option 24 (PSIPHON) shows both, or run `psiphon.sh`
