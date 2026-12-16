@@ -45,6 +45,9 @@ if [ -z "$LATEST" ]; then
   log "${INFO} GitHub API unreachable, using file-hash sync"
   LATEST="hash-sync"
 fi
+if [ "$LATEST" != "hash-sync" ]; then
+  RAW="https://raw.githubusercontent.com/$REPO/$LATEST"
+fi
 CURRENT=""
 if [ -f "$STATE_DIR/commit" ]; then
   CURRENT="$(cat "$STATE_DIR/commit")"
@@ -167,9 +170,13 @@ for m in $MIGRATIONS; do
   fi
   chmod +x "$tmp"
   log "${INFO} Running migration $name"
-  if bash "$tmp"; then
+  bash "$tmp"
+  rc=$?
+  if [ "$rc" = "0" ]; then
     echo "$name" >> "$APPLIED_FILE"
     log "${OKEY} Migration applied: $name"
+  elif [ "$rc" = "2" ]; then
+    log "${INFO} Migration pending: $name (will retry next update)"
   else
     log "${EROR} Migration failed: $name (will retry next update)"
     FAILED=1

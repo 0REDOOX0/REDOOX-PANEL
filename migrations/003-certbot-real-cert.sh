@@ -24,7 +24,7 @@ RESOLVED="$(python3 -c "import socket; print(socket.gethostbyname('$DOMAIN'))" 2
 SERVER_IP="$(curl -s -4 --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
 if [ "$RESOLVED" != "$SERVER_IP" ]; then
   echo "Domain $DOMAIN resolves to ${RESOLVED:-nothing}, server IP is $SERVER_IP. Add DNS A record $DOMAIN -> $SERVER_IP (DNS only), then run update.sh again."
-  exit 1
+  exit 2
 fi
 systemctl stop haproxy
 if certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d "$DOMAIN"; then
