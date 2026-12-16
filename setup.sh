@@ -43,7 +43,8 @@ if [ -f /usr/local/etc/xray/config.json ]; then
 fi
 
 apt-get update -y
-apt-get install -y python3 curl wget unzip socat iptables haproxy nginx dropbear openvpn easy-rsa certbot cmake gcc g++ git make ufw openssl ca-certificates golang-go
+apt-get install -y python3 curl wget unzip socat iptables haproxy nginx dropbear openvpn easy-rsa certbot cmake gcc g++ git make ufw openssl ca-certificates
+apt-get install -y golang-go || apt-get install -y golang || true
 
 cat > /etc/sysctl.d/99-redoox.conf <<'EOF'
 net.ipv4.ip_forward=1
@@ -381,13 +382,14 @@ grep -q "^Banner" /etc/ssh/sshd_config || echo "Banner /etc/ssh_banners/banner.t
 systemctl restart ssh.socket 2>/dev/null || true
 systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
 
-cat > /etc/systemd/system/dropbear_custom.service <<'EOF'
+DROPBEAR_BIN="$(command -v dropbear || echo /usr/sbin/dropbear)"
+cat > /etc/systemd/system/dropbear_custom.service <<EOF
 [Unit]
 Description=REDOOX Dropbear
 After=network.target
 
 [Service]
-ExecStart=/usr/sbin/dropbear -F -p 143 -W 65536 -K 300 -b /etc/ssh_banners/banner.txt
+ExecStart=$DROPBEAR_BIN -F -p 143 -W 65536 -K 300 -b /etc/ssh_banners/banner.txt
 Restart=always
 RestartSec=3
 
@@ -493,13 +495,19 @@ curl -fsSL --max-time 30 https://api.github.com/repos/0REDOOX0/REDOOX-PANEL/comm
 
 if [ ! -x /usr/local/bin/badvpn-udpgw ]; then
   rm -rf /tmp/badvpn-build
-  git clone -q https://github.com/ambrop72/badvpn /tmp/badvpn-build
-  mkdir -p /tmp/badvpn-build/build
-  cd /tmp/badvpn-build/build
-  cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null
-  make -j"$(nproc)" >/dev/null
-  cp udpgw/badvpn-udpgw /usr/local/bin/badvpn-udpgw
-  cd /root
+  if git clone -q https://github.com/ambrop72/badvpn /tmp/badvpn-build; then
+    mkdir -p /tmp/badvpn-build/build
+    cd /tmp/badvpn-build/build
+    if cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null 2>&1 && make -j"$(nproc)" >/dev/null 2>&1; then
+      cp udpgw/badvpn-udpgw /usr/local/bin/badvpn-udpgw
+      echo "BadVPN udpgw built"
+    else
+      echo "WARNING: BadVPN build failed, continuing without it"
+    fi
+    cd /root
+  else
+    echo "WARNING: BadVPN clone failed, continuing without it"
+  fi
 fi
 cat > /etc/systemd/system/badvpn.service <<'EOF'
 [Unit]
