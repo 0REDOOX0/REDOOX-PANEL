@@ -57,7 +57,7 @@ cp "$LOCAL_BIN/ws-bridge.py" "$LOCAL_BIN/proxydt.py" "$BACKUP_DIR/" 2>/dev/null 
 
 WORK="$(mktemp -d)"
 TREE="$(curl -fsSL --max-time 30 "$API/git/trees/$BRANCH?recursive=1")"
-FALLBACK_FILES="setup.sh update.sh menu.sh menu-ssh.sh menu-vless.sh menu-vmess.sh menu-trojan.sh menu-ss.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh panel.py ws-bridge.py proxydt.py"
+FALLBACK_FILES="setup.sh update.sh menu.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh panel.py ws-bridge.py proxydt.py redoox-menu.py"
 FALLBACK_MIGRATIONS="migrations/001-v2-transports.sh"
 if [ -n "$TREE" ]; then
   FILES="$(echo "$TREE" | python3 -c "
@@ -65,7 +65,7 @@ import json,sys
 tree=json.load(sys.stdin).get('tree',[])
 for item in tree:
     p=item.get('path','')
-    if item.get('type')=='blob' and (p.endswith('.sh') or p in ('panel.py','ws-bridge.py','proxydt.py')):
+    if item.get('type')=='blob' and (p.endswith('.sh') or p in ('panel.py','ws-bridge.py','proxydt.py','redoox-menu.py')):
         print(p)
 ")"
 else
@@ -86,6 +86,7 @@ for f in $FILES; do
     panel.py) dest="$PANEL_DIR/panel.py" ;;
     ws-bridge.py) dest="$LOCAL_BIN/ws-bridge.py" ;;
     proxydt.py) dest="$LOCAL_BIN/proxydt.py" ;;
+    redoox-menu.py) dest="$BIN_DIR/redoox-menu.py" ;;
   esac
   tmp="$WORK/$(basename "$f")"
   if ! curl -fsSL --max-time 60 "$RAW/$f" -o "$tmp"; then

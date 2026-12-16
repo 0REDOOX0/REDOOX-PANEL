@@ -344,13 +344,15 @@ fetch_file() {
   fi
 }
 
-for cmd in update.sh menu.sh menu-ssh.sh menu-vless.sh menu-vmess.sh menu-trojan.sh menu-ss.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh; do
+for cmd in update.sh menu.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh; do
   fetch_file "$cmd" "/usr/bin/$cmd"
   chmod +x "/usr/bin/$cmd"
 done
 ln -sf /usr/bin/menu.sh /usr/bin/menu
 fetch_file ws-bridge.py /usr/local/bin/ws-bridge.py
 fetch_file panel.py /opt/web-panel/panel.py
+fetch_file redoox-menu.py /usr/bin/redoox-menu.py
+chmod +x /usr/bin/redoox-menu.py
 fetch_file proxydt.py /usr/local/bin/proxydt.py
 chmod +x /usr/local/bin/ws-bridge.py /usr/local/bin/proxydt.py
 
