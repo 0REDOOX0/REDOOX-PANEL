@@ -25,6 +25,9 @@ if [ -z "$PANEL_PASS" ]; then
 fi
 
 SERVER_IP="$(curl -s -4 --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
+case "$DOMAIN" in
+  none|None|NONE|no|NO) DOMAIN="" ;;
+esac
 if [ -z "$DOMAIN" ]; then
   DOMAIN="$SERVER_IP"
   USE_LE=0
@@ -618,6 +621,13 @@ ufw allow 2052/tcp >/dev/null 2>&1 || true
 ufw allow 10015/tcp >/dev/null 2>&1 || true
 ufw --force enable >/dev/null 2>&1 || true
 
+if ss -tlnp 2>/dev/null | grep -q ":8080 "; then
+  if ! ss -tlnp 2>/dev/null | grep ":8080 " | grep -q haproxy; then
+    echo "WARNING: port 8080 is used by another process, HAProxy will skip it (WS non-TLS stays on port 80)"
+    sed -i '/bind \*:8080/d' /etc/haproxy/haproxy.cfg
+  fi
+fi
+
 systemctl daemon-reload
 systemctl enable xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn redoox-ssh-usage.timer redoox-update.timer >/dev/null 2>&1 || true
 systemctl enable openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 >/dev/null 2>&1 || true
@@ -625,6 +635,19 @@ if [ -x /usr/local/bin/udp-custom ]; then
   systemctl enable udp-custom >/dev/null 2>&1 || true
 fi
 systemctl restart xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn || true
+sleep 2
+if ! systemctl is-active --quiet haproxy; then
+  echo "WARNING: HAProxy failed to start, retrying without port 8080"
+  sed -i '/bind \*:8080/d' /etc/haproxy/haproxy.cfg
+  systemctl reset-failed haproxy 2>/dev/null || true
+  systemctl restart haproxy || true
+  sleep 2
+  if systemctl is-active --quiet haproxy; then
+    echo "HAProxy recovered without port 8080"
+  else
+    echo "WARNING: HAProxy still not active, check: journalctl -u haproxy"
+  fi
+fi
 systemctl restart openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 || true
 systemctl start redoox-ssh-usage.timer redoox-update.timer || true
 if [ -x /usr/local/bin/udp-custom ]; then
