@@ -25,6 +25,13 @@ if [ "$1" = "--force" ]; then
   FORCE=1
 fi
 
+if [ -z "$REDOOX_UPDATE_REEXEC" ]; then
+  SELF_TMP="$(mktemp /tmp/redoox-update.XXXXXX.sh)"
+  cp "$0" "$SELF_TMP"
+  chmod +x "$SELF_TMP"
+  REDOOX_UPDATE_REEXEC=1 exec bash "$SELF_TMP" "$@"
+fi
+
 mkdir -p "$STATE_DIR" "$BIN_DIR" "$LOCAL_BIN" "$PANEL_DIR"
 touch "$LOG_FILE" 2>/dev/null || LOG_FILE="/tmp/redoox-update.log"
 
@@ -126,6 +133,12 @@ for f in $FILES; do
 done
 
 ln -sf "$BIN_DIR/menu.sh" "$BIN_DIR/menu" 2>/dev/null || true
+for obsolete in menu-ssh.sh menu-vless.sh menu-vmess.sh menu-trojan.sh menu-ss.sh; do
+  if [ -f "$BIN_DIR/$obsolete" ]; then
+    rm -f "$BIN_DIR/$obsolete"
+    log "${OKEY} Removed obsolete $obsolete"
+  fi
+done
 
 APPLIED_FILE="$STATE_DIR/applied-migrations"
 touch "$APPLIED_FILE"
