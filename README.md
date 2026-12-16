@@ -91,3 +91,12 @@ Each job is its own bash file in `/usr/bin` — run `menu` or call a file direct
 | `restart.sh [name...]` | Restart services |
 | `restore.sh [stamp]` | Restore a backup |
 | `xp.sh` | Delete expired accounts |
+
+## Psiphon
+
+The panel installs a Psiphon server (official psiphond binary) for HTTP Custom:
+
+- SSH on port 3001, OSSH on port 3002
+- Server entry: `/etc/redoox/psiphon-entry.txt`
+- HTTP Custom psiphon2 string: `/etc/redoox/psiphon-httpcustom.txt`
+- Menu option 24 (PSIPHON) shows both, or run `psiphon.sh`

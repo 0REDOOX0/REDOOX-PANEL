@@ -607,6 +607,35 @@ for net in 10.10.0.0/24 10.10.1.0/24 10.10.2.0/24; do
 done
 netfilter-persistent save 2>/dev/null || iptables-save > /etc/iptables.rules 2>/dev/null || true
 
+echo "Installing Psiphon server..."
+mkdir -p /opt/psiphon
+if [ ! -x /opt/psiphon/psiphond ]; then
+  curl -fsSL -o /opt/psiphon/psiphond "https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/master/psiphond/psiphond" || echo "WARNING: Psiphon download failed"
+  chmod +x /opt/psiphon/psiphond 2>/dev/null || true
+fi
+if [ -x /opt/psiphon/psiphond ] && [ ! -f /opt/psiphon/psiphond.config ]; then
+  (cd /opt/psiphon && ./psiphond -ipaddress "$SERVER_IP" -web 3000 -protocol SSH:3001 -protocol OSSH:3002 generate) || echo "WARNING: Psiphon config generation failed"
+fi
+if [ -f /opt/psiphon/server-entry.dat ]; then
+  cp /opt/psiphon/server-entry.dat /etc/redoox/psiphon-entry.txt
+  python3 -c "entry=open('/opt/psiphon/server-entry.dat').read().strip(); open('/etc/redoox/psiphon-httpcustom.txt','w').write('[splitPsiphon]'+entry+'OSSH')"
+  chmod 600 /opt/psiphon/psiphond.config
+  cat > /etc/systemd/system/psiphon.service << 'EOF2'
+[Unit]
+Description=Psiphon Server
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/psiphon
+ExecStart=/opt/psiphon/psiphond run
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF2
+fi
+
 ufw allow 22/tcp >/dev/null 2>&1 || true
 ufw allow 80/tcp >/dev/null 2>&1 || true
 ufw allow 443/tcp >/dev/null 2>&1 || true
@@ -620,6 +649,8 @@ ufw allow 7300/tcp >/dev/null 2>&1 || true
 ufw allow 8080/tcp >/dev/null 2>&1 || true
 ufw allow 8081/tcp >/dev/null 2>&1 || true
 ufw allow 2052/tcp >/dev/null 2>&1 || true
+ufw allow 3001/tcp >/dev/null 2>&1 || true
+ufw allow 3002/tcp >/dev/null 2>&1 || true
 ufw allow 10015/tcp >/dev/null 2>&1 || true
 ufw --force enable >/dev/null 2>&1 || true
 
@@ -631,12 +662,12 @@ if ss -tlnp 2>/dev/null | grep -q ":8080 "; then
 fi
 
 systemctl daemon-reload
-systemctl enable xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn redoox-ssh-usage.timer redoox-update.timer >/dev/null 2>&1 || true
+systemctl enable xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn psiphon redoox-ssh-usage.timer redoox-update.timer >/dev/null 2>&1 || true
 systemctl enable openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 >/dev/null 2>&1 || true
 if [ -x /usr/local/bin/udp-custom ]; then
   systemctl enable udp-custom >/dev/null 2>&1 || true
 fi
-systemctl restart xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn || true
+systemctl restart xray haproxy nginx dropbear_custom ssh-ws proxydt-8081 web-panel badvpn psiphon || true
 sleep 2
 if ! systemctl is-active --quiet haproxy; then
   echo "WARNING: HAProxy failed to start, retrying without port 8080"
@@ -666,4 +697,5 @@ echo "Panel user: $PANEL_USER"
 echo "Panel password: $PANEL_PASS"
 echo "REALITY link: /etc/redoox/reality.txt"
 echo "Vision WS link: /etc/redoox/vision-ws.txt"
+echo "Psiphon entry: /etc/redoox/psiphon-entry.txt (HTTP Custom: /etc/redoox/psiphon-httpcustom.txt)"
 echo "Ports: SSH 22 · Dropbear 143 · WS 80/8080/443 · OpenVPN 1194/992 · UDP 2100 · BadVPN 7300"

@@ -93,6 +93,7 @@ SERVICES = [
     ("badvpn", "BADVPN"),
     ("proxydt-8081", "PROXYDT"),
     ("web-panel", "WEB PANEL"),
+    ("psiphon", "PSIPHON"),
 ]
 
 XRAY_PROTOS = {
@@ -710,6 +711,7 @@ def dashboard():
     lines.append(f"{option('12', 'STATUS / SERVICES', bg(251, 146, 60))} {option('15', 'LIVE ERROR TEST', bg(251, 146, 60))}")
     lines.append(f"{option('13', 'CLEAN RAM CACHE', bg(251, 146, 60))} {option('16', 'PACKET TEST', bg(251, 146, 60))}")
     lines.append(f"{option('14', 'SERVER INFO', bg(251, 146, 60))} {option('17', 'BACKUP ACCOUNTS', bg(251, 146, 60))}")
+    lines.append(f"{option('24', 'PSIPHON', bg(251, 146, 60))}")
     lines.append("")
     lines.append(section("SETTINGS", CYAN, bg(96, 165, 250), 4))
     lines.append(f"{option('18', 'DOMAIN / SSL', bg(96, 165, 250))} {option('20', 'PANEL / ABOUT', bg(96, 165, 250))}")
@@ -1566,6 +1568,26 @@ def about_panel():
     print(f"  {CYAN}https://t.me/xrida010001{RESET}")
     pause()
 
+def psiphon_screen():
+    title("24 \u00b7 PSIPHON", "Psiphon server for HTTP Custom \u2014 SSH 3001 \u00b7 OSSH 3002.")
+    card("PSIPHON", ORANGE, bg(251, 146, 60))
+    print(field("STATUS", "ACTIVE" if service_active("psiphon") else "INACTIVE", GREEN if service_active("psiphon") else RED))
+    print(field("IP", SERVER_IP))
+    print()
+    card("HTTP CUSTOM (psiphon2)", PINK, bg(244, 114, 182))
+    try:
+        print(open("/etc/redoox/psiphon-httpcustom.txt").read().strip())
+    except OSError:
+        err("Psiphon entry not generated yet \u2014 run update.sh")
+    print()
+    card("SERVER ENTRY", CYAN, bg(96, 165, 250))
+    try:
+        print(open("/etc/redoox/psiphon-entry.txt").read().strip())
+    except OSError:
+        err("Psiphon entry not generated yet \u2014 run update.sh")
+    pause()
+
+
 def main():
     if "--render" in sys.argv:
         print(dashboard())
@@ -1633,12 +1655,13 @@ def main():
         "21": trial,
         "22": ssh_traffic,
         "23": server_traffic_screen,
+        "24": psiphon_screen,
     }
     while True:
         clear()
         print(dashboard())
         try:
-            choice = input(f"\n{chip('>', bg(74, 222, 128))} {WHITE}Select option{RESET} {GREY}[ 1-23 ]{RESET} ").strip()
+            choice = input(f"\n{chip('>', bg(74, 222, 128))} {WHITE}Select option{RESET} {GREY}[ 1-24 ]{RESET} ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
