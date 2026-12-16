@@ -982,8 +982,7 @@ def create_xray(proto, days_default=30):
         card("CONFIG LINKS", PINK, bg(244, 114, 182))
         for link_label, link in xray_links(proto, cred, alias):
             print(f"  {YELLOW}{link_label}{RESET}")
-            for part in wrap_text(link):
-                print(f"  {CYAN}{part}{RESET}")
+            print(f"{CYAN}{link}{RESET}")
     pause()
 
 def trial():
@@ -1096,8 +1095,7 @@ def account_info():
             card("CONFIG LINKS", PINK, bg(244, 114, 182))
             for link_label, link in xray_links(a["protocol"], a["cred"], a["alias"]):
                 print(f"  {YELLOW}{link_label}{RESET}")
-                for part in wrap_text(link):
-                    print(f"  {CYAN}{part}{RESET}")
+                print(f"{CYAN}{link}{RESET}")
     if not found:
         err("Account not found")
     pause()
