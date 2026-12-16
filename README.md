@@ -2,6 +2,17 @@
 
 Premium VPS tunnel panel: Xray (VLESS / VMess / Trojan / Shadowsocks over WS, gRPC and HTTPUpgrade — every account gets TLS and non-TLS links for each transport), VLESS REALITY + Vision on 443, Vision over WS (VLESS Encryption), SSH + Dropbear + SSH WebSocket, OpenVPN (TCP/UDP/992), UDP Custom, BadVPN UDPGW, ProxyDT, web panel and terminal panel with per-user SSH usage accounting.
 
+## Compatibility
+
+| System | Status |
+|---|---|
+| Ubuntu 22.04 LTS | Supported |
+| Ubuntu 24.04 LTS | Supported (components tested on 24.04.5) |
+| Ubuntu 26.04 LTS | Supported (all packages verified in resolute; HAProxy config validated on HAProxy 3.2.25, the 26.04 version) |
+| Debian 11+ | Supported |
+
+Ubuntu 26.04 notes: OpenSSH 10.2 socket activation is handled (`ssh.socket` restart), the Dropbear binary path is auto-detected, and Go is installed optionally (only needed for the udp-custom build fallback).
+
 ## Install
 
 Ubuntu 22.04 / Debian 12, run as root:
