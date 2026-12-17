@@ -784,8 +784,8 @@ def ssh_create(user, password, days):
     user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username: 3-16 chars, letters/digits/_/-"
-    if len(password) < 8:
-        return "Password too short, min 8"
+    if len(password) < 4:
+        return "Password too short, min 4"
     if run(["id", user]).returncode == 0:
         return "User already exists"
     r = run(["useradd", "-s", "/bin/false", user])
@@ -1283,8 +1283,8 @@ def renew_edit():
                 ok(f"{user} renewed until {exp}")
         elif choice == "2":
             password = ask("New password")
-            if len(password) < 8:
-                err("Password too short, min 8")
+            if len(password) < 4:
+                err("Password too short, min 4")
             else:
                 r = run(["chpasswd"], inp=f"{user}:{password}\n")
                 if r.returncode == 0:

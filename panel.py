@@ -167,8 +167,8 @@ def ssh_create(user, password, days):
     user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username (3-16 chars, lowercase letters/digits/_/-)."
-    if len(password) < 8:
-        return "Password too short (min 8)."
+    if len(password) < 4:
+        return "Password too short (min 4)."
     if run(["id", user]).returncode == 0:
         return "User already exists."
     r = run(["useradd", "-s", "/bin/false", user])
