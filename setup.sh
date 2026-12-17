@@ -49,6 +49,11 @@ apt-get update -y
 apt-get install -y python3 curl wget unzip socat iptables haproxy nginx dropbear openvpn easy-rsa certbot cmake gcc g++ git make ufw openssl ca-certificates
 apt-get install -y golang-go || apt-get install -y golang || true
 
+for p in 22/tcp 80/tcp 443/tcp 143/tcp 992/udp 1194/tcp 1194/udp 2100/udp 2087/tcp 7300/tcp 8080/tcp 8081/tcp 2052/tcp 3001/tcp 3002/tcp 8880/tcp 10015/tcp; do
+  ufw allow "$p" >/dev/null 2>&1 || true
+done
+ufw --force enable >/dev/null 2>&1 || true
+
 cat > /etc/sysctl.d/99-redoox.conf <<'EOF'
 net.ipv4.ip_forward=1
 net.core.default_qdisc=fq
@@ -61,15 +66,51 @@ if [ ! -x /usr/local/bin/xray ]; then
 fi
 
 systemctl stop nginx haproxy 2>/dev/null || true
-mkdir -p "/etc/letsencrypt/live/$DOMAIN"
+CERT_CRT=""
+CERT_KEY=""
+if [ "$USE_LE" = "1" ]; then
+  DNS_IP="$(curl -s --max-time 10 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$DOMAIN&type=A" | grep -o '"data":"[0-9.]*"' | head -n1 | cut -d'"' -f4)"
+  if [ -z "$DNS_IP" ]; then
+    DNS_IP="$(getent hosts "$DOMAIN" | awk '{print $1}' | head -n1)"
+  fi
+  if [ "$DNS_IP" != "$SERVER_IP" ]; then
+    echo "WARNING: $DOMAIN resolves to ${DNS_IP:-nothing}, not this server ($SERVER_IP). Skipping Let's Encrypt; migration 003 will retry after DNS is fixed."
+    USE_LE=0
+  fi
+fi
 if [ "$USE_LE" = "1" ]; then
   certbot certonly --standalone -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email || USE_LE=0
 fi
-if [ "$USE_LE" = "0" ] || [ ! -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
-  openssl req -x509 -newkey rsa:2048 -keyout "/etc/letsencrypt/live/$DOMAIN/privkey.pem" -out "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" -days 3650 -nodes -subj "/CN=$DOMAIN" 2>/dev/null
+if [ "$USE_LE" = "1" ] && [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
+  CERT_CRT="/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+  CERT_KEY="/etc/letsencrypt/live/$DOMAIN/privkey.pem"
+  mkdir -p /var/www/acme /etc/letsencrypt/renewal-hooks/deploy
+  cat > /etc/letsencrypt/renewal-hooks/deploy/redoox.sh <<'HOOK'
+#!/bin/bash
+DOMAIN="$(cat /etc/redoox/domain 2>/dev/null)"
+if [ -n "$DOMAIN" ] && [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
+  cat "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" "/etc/letsencrypt/live/$DOMAIN/privkey.pem" > /etc/haproxy/cert.pem
+  chmod 600 /etc/haproxy/cert.pem
 fi
-mkdir -p /etc/haproxy
-cat "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" "/etc/letsencrypt/live/$DOMAIN/privkey.pem" > /etc/haproxy/cert.pem
+systemctl reload haproxy 2>/dev/null || systemctl restart haproxy 2>/dev/null || true
+systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+HOOK
+  chmod +x /etc/letsencrypt/renewal-hooks/deploy/redoox.sh
+  RENEW_CONF="/etc/letsencrypt/renewal/$DOMAIN.conf"
+  if [ -f "$RENEW_CONF" ]; then
+    sed -i 's/^authenticator = standalone/authenticator = webroot/' "$RENEW_CONF"
+    grep -q '^webroot_path' "$RENEW_CONF" || sed -i "/^authenticator = webroot/a webroot_path = /var/www/acme," "$RENEW_CONF"
+  fi
+else
+  USE_LE=0
+  mkdir -p /etc/redoox/selfsigned
+  openssl req -x509 -newkey rsa:2048 -keyout /etc/redoox/selfsigned/privkey.pem -out /etc/redoox/selfsigned/fullchain.pem -days 3650 -nodes -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN" 2>/dev/null
+  CERT_CRT="/etc/redoox/selfsigned/fullchain.pem"
+  CERT_KEY="/etc/redoox/selfsigned/privkey.pem"
+  echo "WARNING: using self-signed certificate for $DOMAIN (Let's Encrypt pending DNS)."
+fi
+mkdir -p /etc/haproxy /var/www/acme
+cat "$CERT_CRT" "$CERT_KEY" > /etc/haproxy/cert.pem
 chmod 600 /etc/haproxy/cert.pem
 
 X25519_OUT="$(xray x25519)"
@@ -129,6 +170,10 @@ for ib in cfg["inbounds"]:
 with open("/usr/local/etc/xray/config.json", "w") as f:
     json.dump(cfg, f, indent=2)
 PYEOF
+if id xray >/dev/null 2>&1; then
+  chown root:xray /usr/local/etc/xray/config.json || true
+fi
+chmod 640 /usr/local/etc/xray/config.json || true
 xray run -test -config /usr/local/etc/xray/config.json
 
 cat > /etc/redoox/reality.txt <<EOF
@@ -212,6 +257,8 @@ frontend ssl_frontend
     use_backend http_backend if acl_path_http
     acl acl_path_ssh path -i -m beg /fightertunnelssh
     use_backend ssh_backend if acl_path_ssh
+    acl acl_path_acme path -i -m beg /.well-known/acme-challenge/
+    use_backend acme_backend if acl_path_acme
     acl acl_path_panel path -i -m beg /panel-x
     use_backend panel_backend if acl_path_panel
     default_backend nginx_backend
@@ -304,6 +351,9 @@ backend panel_backend
 
 backend nginx_backend
     server nginx1 127.0.0.1:8082
+
+backend acme_backend
+    server acme1 127.0.0.1:8082
 EOF
 haproxy -c -f /etc/haproxy/haproxy.cfg
 
@@ -312,6 +362,9 @@ server {
     listen 127.0.0.1:8082 default_server;
     server_name _;
     root /var/www/html;
+    location /.well-known/acme-challenge/ {
+        root /var/www/acme;
+    }
     location / {
         return 200 "REDOOX";
     }
@@ -319,10 +372,10 @@ server {
 server {
     listen 2087 ssl;
     server_name $DOMAIN;
-    ssl_certificate /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
+    ssl_certificate $CERT_CRT;
+    ssl_certificate_key $CERT_KEY;
     location /panel-x/ {
-        proxy_pass http://127.0.0.1:3001/;
+        proxy_pass http://127.0.0.1:3001;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
     }
@@ -695,6 +748,16 @@ if ! systemctl is-active --quiet haproxy; then
 fi
 systemctl restart openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 || true
 systemctl start redoox-ssh-usage.timer redoox-update.timer || true
+for svc in xray haproxy nginx web-panel; do
+  if systemctl is-active --quiet "$svc"; then
+    echo "Service $svc: active"
+  else
+    echo "WARNING: service $svc is NOT active, retrying"
+    systemctl reset-failed "$svc" 2>/dev/null || true
+    systemctl restart "$svc" || true
+    systemctl is-active --quiet "$svc" && echo "Service $svc: active after retry" || echo "WARNING: service $svc still not active, check: journalctl -u $svc"
+  fi
+done
 if [ -x /usr/local/bin/udp-custom ]; then
   systemctl restart udp-custom || true
 fi

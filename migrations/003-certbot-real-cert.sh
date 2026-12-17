@@ -29,7 +29,12 @@ fi
 systemctl stop haproxy
 if certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d "$DOMAIN"; then
   cat "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" "/etc/letsencrypt/live/$DOMAIN/privkey.pem" > /etc/haproxy/cert.pem
+  chmod 600 /etc/haproxy/cert.pem
+  if [ -f /etc/nginx/sites-available/redoox ]; then
+    sed -i "s|ssl_certificate .*;|ssl_certificate /etc/letsencrypt/live/$DOMAIN/fullchain.pem;|; s|ssl_certificate_key .*;|ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;|" /etc/nginx/sites-available/redoox
+  fi
   systemctl start haproxy
+  nginx -t >/dev/null 2>&1 && systemctl reload nginx || systemctl restart nginx || true
   sleep 2
   if systemctl is-active --quiet haproxy; then
     echo "MIGRATION_003_OK real certificate installed for $DOMAIN"

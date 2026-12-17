@@ -68,7 +68,7 @@ cp "$LOCAL_BIN/ws-bridge.py" "$LOCAL_BIN/proxydt.py" "$BACKUP_DIR/" 2>/dev/null 
 WORK="$(mktemp -d)"
 TREE="$(curl -fsSL --max-time 30 "$API/git/trees/$BRANCH?recursive=1")"
 FALLBACK_FILES="setup.sh update.sh menu.sh add-ssh.sh del-ssh.sh renew-ssh.sh list-ssh.sh ssh-usage.sh add-vless.sh del-vless.sh add-vmess.sh del-vmess.sh add-trojan.sh del-trojan.sh add-ss.sh del-ss.sh renew-xray.sh list-xray.sh xray-link.sh backup.sh restore.sh restart.sh running.sh xp.sh panel.py ws-bridge.py proxydt.py redoox-menu.py"
-FALLBACK_MIGRATIONS="migrations/001-v2-transports.sh migrations/002-haproxy-8080-fix.sh migrations/003-certbot-real-cert.sh migrations/004-psiphon.sh migrations/005-psiphon-meek.sh"
+FALLBACK_MIGRATIONS="migrations/001-v2-transports.sh migrations/002-haproxy-8080-fix.sh migrations/003-certbot-real-cert.sh migrations/004-psiphon.sh migrations/005-psiphon-meek.sh migrations/007-vps-fixes.sh"
 if [ -n "$TREE" ]; then
   FILES="$(echo "$TREE" | python3 -c "
 import json,sys

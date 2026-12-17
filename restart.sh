@@ -556,13 +556,25 @@ def xray_link(proto, cred, alias):
     links = xray_links(proto, cred, alias)
     return links[0][1] if links else ""
 
+def _fix_xray_cfg_perms():
+    try:
+        os.chown(XRAY_CFG, 0, pwd.getpwnam("xray").pw_gid)
+    except Exception:
+        pass
+    try:
+        os.chmod(XRAY_CFG, 0o640)
+    except Exception:
+        pass
+
 def apply_xray(cfg):
     save_json_atomic(XRAY_CFG, cfg)
+    _fix_xray_cfg_perms()
     t = run([XRAY_BIN, "run", "-test", "-config", XRAY_CFG], timeout=30)
     if t.returncode != 0:
         backups = sorted([p for p in os.listdir(os.path.dirname(XRAY_CFG)) if p.startswith("config.json.redooxbak-")])
         if backups:
             shutil.copy2(os.path.join(os.path.dirname(XRAY_CFG), backups[-1]), XRAY_CFG)
+            _fix_xray_cfg_perms()
         return "Xray config test failed, change rolled back"
     r = run(["systemctl", "restart", "xray.service"], timeout=60)
     if r.returncode != 0:

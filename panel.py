@@ -164,6 +164,7 @@ def ssh_accounts():
 
 
 def ssh_create(user, password, days):
+    user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username (3-16 chars, lowercase letters/digits/_/-)."
     if len(password) < 4:
@@ -187,6 +188,7 @@ def ssh_create(user, password, days):
 
 
 def ssh_delete(user):
+    user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username."
     run(["userdel", user])
@@ -198,6 +200,7 @@ def ssh_delete(user):
 
 
 def ssh_renew(user, days):
+    user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username."
     bd = load_json(BOT_DATA)
@@ -1334,7 +1337,8 @@ setInterval(function(){{fetch('{BASE_PATH}/status/'+encodeURIComponent(NAME)+'.j
         return page("SSH Accounts", body, "ssh")
 
     def ssh_detail(self, sess, user):
-        if not USER_RE.match(user or ""):
+        user = (user or "").lower()
+        if not USER_RE.match(user):
             return page("SSH", "<div class='err'>Invalid user</div>", "ssh")
         accts = {a["user"]: a for a in ssh_accounts()}
         a = accts.get(user)
