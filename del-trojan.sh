@@ -483,6 +483,7 @@ def ssh_usage_totals(state):
     return {"up": up, "down": down, "total": up + down}
 
 def ssh_create(user, password, days):
+    user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username: 3-16 chars, letters/digits/_/-"
     if len(password) < 4:
@@ -495,7 +496,8 @@ def ssh_create(user, password, days):
     r = run(["chpasswd"], inp=f"{user}:{password}\n")
     if r.returncode != 0:
         run(["userdel", user])
-        return "chpasswd failed"
+        detail = (r.stderr or r.stdout or "").strip().splitlines()
+        return "chpasswd failed" + (": " + detail[0][:120] if detail else "")
     exp = days_to_date(days)
     run(["chage", "-E", exp, user])
     bd = load_json(BOT_DATA)
@@ -664,8 +666,14 @@ def ssh_renew(user, days):
 def ssh_set_password(user, password):
     if len(password) < 4:
         return "Password too short, min 4"
+    bd = load_json(BOT_DATA)
+    names = {u.lower(): u for u in (bd.get("ssh_owners", {}) or {})}
+    user = names.get((user or "").lower(), (user or "").lower())
     r = run(["chpasswd"], inp=f"{user}:{password}\n")
-    return None if r.returncode == 0 else "chpasswd failed"
+    if r.returncode == 0:
+        return None
+    detail = (r.stderr or r.stdout or "").strip().splitlines()
+    return "chpasswd failed" + (": " + detail[0][:120] if detail else "")
 
 def xray_find(alias):
     bd = load_json(BOT_DATA)
