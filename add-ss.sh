@@ -486,8 +486,8 @@ def ssh_create(user, password, days):
     user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username: 3-16 chars, letters/digits/_/-"
-    if len(password) < 4:
-        return "Password too short, min 4"
+    if len(password) < 8:
+        return "Password too short, min 8"
     if run(["id", user]).returncode == 0:
         return "User already exists"
     r = run(["useradd", "-s", "/bin/false", user])
@@ -664,8 +664,8 @@ def ssh_renew(user, days):
     return None, exp
 
 def ssh_set_password(user, password):
-    if len(password) < 4:
-        return "Password too short, min 4"
+    if len(password) < 8:
+        return "Password too short, min 8"
     bd = load_json(BOT_DATA)
     names = {u.lower(): u for u in (bd.get("ssh_owners", {}) or {})}
     user = names.get((user or "").lower(), (user or "").lower())

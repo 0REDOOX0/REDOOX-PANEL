@@ -781,10 +781,11 @@ def err(text):
     print(f"\n{chip('✗ ERROR', bg(248, 113, 113))} {RED}{BOLD}{text}{RESET}")
 
 def ssh_create(user, password, days):
+    user = (user or "").lower()
     if not USER_RE.match(user):
         return "Invalid username: 3-16 chars, letters/digits/_/-"
-    if len(password) < 4:
-        return "Password too short, min 4"
+    if len(password) < 8:
+        return "Password too short, min 8"
     if run(["id", user]).returncode == 0:
         return "User already exists"
     r = run(["useradd", "-s", "/bin/false", user])
@@ -793,7 +794,8 @@ def ssh_create(user, password, days):
     r = run(["chpasswd"], inp=f"{user}:{password}\n")
     if r.returncode != 0:
         run(["userdel", user])
-        return "chpasswd failed"
+        detail = (r.stderr or r.stdout or "").strip().splitlines()
+        return "chpasswd failed" + (": " + detail[0][:120] if detail else "")
     exp = days_to_date(days)
     run(["chage", "-E", exp, user])
     bd = load_json(BOT_DATA)
@@ -1281,11 +1283,15 @@ def renew_edit():
                 ok(f"{user} renewed until {exp}")
         elif choice == "2":
             password = ask("New password")
-            if len(password) < 4:
-                err("Password too short")
+            if len(password) < 8:
+                err("Password too short, min 8")
             else:
                 r = run(["chpasswd"], inp=f"{user}:{password}\n")
-                ok("Password changed") if r.returncode == 0 else err("chpasswd failed")
+                if r.returncode == 0:
+                    ok("Password changed")
+                else:
+                    detail = (r.stderr or r.stdout or "").strip().splitlines()
+                    err("chpasswd failed" + (": " + detail[0][:120] if detail else ""))
         return pause()
     for cred, meta in (bd.get("xray_users", {}) or {}).items():
         if isinstance(meta, dict) and meta.get("alias", "").lower() == name.lower():
