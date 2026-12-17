@@ -41,18 +41,21 @@ fi
 HAPROXY_CFG=/etc/haproxy/haproxy.cfg
 if [ -f "$HAPROXY_CFG" ]; then
   cp "$HAPROXY_CFG" "$HAPROXY_CFG.pre-mig007"
-  if ! grep -q "acl_path_acme" "$HAPROXY_CFG"; then
-    python3 - "$HAPROXY_CFG" << 'PYEOF'
-import sys
+  python3 - "$HAPROXY_CFG" << 'PYEOF'
+import re, sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace("    acl acl_path_panel path -i -m beg /panel-x",
-              "    acl acl_path_acme path -i -m beg /.well-known/acme-challenge/\n    use_backend acme_backend if acl_path_acme\n    acl acl_path_panel path -i -m beg /panel-x", 1)
+lines = [l for l in s.splitlines() if "acl acl_acme " not in l and "use_backend acme_backend if acl_acme" not in l]
+s = "\n".join(lines) + "\n"
+if "acl_path_acme" not in s:
+    s = s.replace("    acl acl_path_panel path -i -m beg /panel-x",
+                  "    acl acl_path_acme path -i -m beg /.well-known/acme-challenge/\n    use_backend acme_backend if acl_path_acme\n    acl acl_path_panel path -i -m beg /panel-x", 1)
 if "backend acme_backend" not in s:
     s = s.rstrip() + "\n\nbackend acme_backend\n    server acme1 127.0.0.1:8082\n"
+else:
+    s = re.sub(r"(backend acme_backend\n(?:.*\n)*?)\s*server \S+ \S+.*", r"\1    server acme1 127.0.0.1:8082", s, count=1)
 open(p, "w").write(s)
 PYEOF
-  fi
   if ! haproxy -c -f "$HAPROXY_CFG" >/dev/null 2>&1; then
     echo "HAProxy config invalid after ACME route insert, restoring backup"
     cp "$HAPROXY_CFG.pre-mig007" "$HAPROXY_CFG"
@@ -90,7 +93,7 @@ case "$DOMAIN" in
     if [ -n "$ISSUER" ] && [ "$ISSUER" != "$SUBJECT" ]; then
       RENEW_CONF="/etc/letsencrypt/renewal/$DOMAIN.conf"
       if [ -f "$RENEW_CONF" ]; then
-        sed -i 's/^authenticator = standalone/authenticator = webroot/' "$RENEW_CONF"
+        sed -i 's/^authenticator = standalone/authenticator = webroot/; /^http01_port/d' "$RENEW_CONF"
         grep -q '^webroot_path' "$RENEW_CONF" || sed -i "/^authenticator = webroot/a webroot_path = /var/www/acme," "$RENEW_CONF"
       fi
       echo "Real certificate already installed ($ISSUER), renewal set to webroot"
