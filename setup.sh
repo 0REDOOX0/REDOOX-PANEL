@@ -613,19 +613,25 @@ EOF
 
 PAM_PLUGIN="$(find /usr -name "openvpn-plugin-auth-pam.so" 2>/dev/null | head -1)"
 mkdir -p /etc/openvpn
-if [ ! -d /etc/openvpn/easy-rsa/pki ]; then
+if [ ! -f /etc/openvpn/easy-rsa/pki/ca.crt ]; then
   rm -rf /etc/openvpn/easy-rsa
   make-cadir /etc/openvpn/easy-rsa
   cd /etc/openvpn/easy-rsa
   ./easyrsa init-pki
   ./easyrsa --batch build-ca nopass
-  ./easyrsa gen-dh
-  ./easyrsa build-server-full server nopass
-  openvpn --genkey secret ta.key
   cd /root
 fi
+cd /etc/openvpn/easy-rsa
+[ -f pki/dh.pem ] || ./easyrsa gen-dh
+[ -f pki/issued/server.crt ] || ./easyrsa --batch build-server-full server nopass
+[ -f ta.key ] || openvpn --genkey secret ta.key
+cd /root
 for spec in "server-tcp tcp 1194 10.10.0.0" "server-udp udp 1194 10.10.1.0" "server-udp992 udp 992 10.10.2.0"; do
   set -- $spec
+  case "$2" in
+    udp) EEN="explicit-exit-notify 1" ;;
+    *) EEN="" ;;
+  esac
   cat > "/etc/openvpn/$1.conf" <<EOF
 port $3
 proto $2
@@ -647,7 +653,7 @@ persist-key
 persist-tun
 status /var/log/openvpn-$1.log
 verb 3
-explicit-exit-notify 1
+$EEN
 verify-client-cert none
 username-as-common-name
 plugin $PAM_PLUGIN login
@@ -659,6 +665,10 @@ for net in 10.10.0.0/24 10.10.1.0/24 10.10.2.0/24; do
   iptables -t nat -C POSTROUTING -s "$net" -o "$IFACE" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s "$net" -o "$IFACE" -j MASQUERADE
 done
 netfilter-persistent save 2>/dev/null || iptables-save > /etc/iptables.rules 2>/dev/null || true
+if [ -f /etc/default/ufw ]; then
+  sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="ACCEPT"/' /etc/default/ufw
+  ufw reload >/dev/null 2>&1 || true
+fi
 
 echo "Installing Psiphon server..."
 mkdir -p /opt/psiphon
@@ -699,6 +709,10 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF2
 fi
+
+systemctl daemon-reload
+systemctl enable dropbear_custom ssh-ws proxydt-8081 web-panel badvpn psiphon redoox-ssh-usage.timer redoox-update.timer >/dev/null 2>&1 || true
+systemctl enable openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 >/dev/null 2>&1 || true
 
 ufw allow 22/tcp >/dev/null 2>&1 || true
 ufw allow 80/tcp >/dev/null 2>&1 || true
@@ -748,7 +762,7 @@ if ! systemctl is-active --quiet haproxy; then
 fi
 systemctl restart openvpn@server-tcp openvpn@server-udp openvpn@server-udp992 || true
 systemctl start redoox-ssh-usage.timer redoox-update.timer || true
-for svc in xray haproxy nginx web-panel; do
+for svc in xray haproxy nginx web-panel dropbear_custom ssh-ws proxydt-8081 badvpn psiphon openvpn@server-tcp openvpn@server-udp openvpn@server-udp992; do
   if systemctl is-active --quiet "$svc"; then
     echo "Service $svc: active"
   else
